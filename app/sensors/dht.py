@@ -15,6 +15,6 @@ class DHTSensor:
         except Exception as e:
             print(f"Sensor read error: {e}")
         return {
-            "temperature": self.temperature,
-            "humidity": self.humidity
+            "Temperature": self.temperature,
+            "Humidity": self.humidity
         }
