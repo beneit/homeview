@@ -4,13 +4,13 @@ import time
 from datetime import datetime, UTC
 
 import dash
-from dash import dcc, html
+from dash import dcc, html, Input, Output
 from influxdb_client import InfluxDBClient, Point, WriteOptions
 from influxdb_client.client.write_api import SYNCHRONOUS
 
 from app.sensors.dht import DHTSensor
-from app.tabs.dashboard import register_dashboard_tab
-from app.tabs.models import register_models_tab
+from app.tabs.dashboard import get_dashboard_layout, register_dashboard_callbacks
+from app.tabs.models import get_models_layout
 
 
 # ---------- CONFIG LOADING ----------
@@ -42,11 +42,9 @@ client = InfluxDBClient(url=INFLUX_URL, token=INFLUX_TOKEN, org=INFLUX_ORG)
 buckets_api = client.buckets_api()
 existing_buckets = [b.name for b in buckets_api.find_buckets().buckets]
 write_api = client.write_api(write_options=SYNCHRONOUS)
-query_api = client.query_api()
 
 
 def sanitize_bucket_name(name: str) -> str:
-    """Influx bucket-safe name: replace spaces and colons."""
     return name.replace(" ", "_").replace(":", "_")
 
 
@@ -97,7 +95,7 @@ def acquisition_loop():
 
 
 # ---------- DASH APP ----------
-dash_app = dash.Dash(__name__)
+dash_app = dash.Dash(__name__, suppress_callback_exceptions=True)
 dash_app.title = "Homeview"
 
 DARK_MODE = True  # easily switchable later
@@ -106,28 +104,64 @@ BG_COLOR = "#111111" if DARK_MODE else "#ffffff"
 TEXT_COLOR = "#e0e0e0" if DARK_MODE else "#000000"
 
 dash_app.layout = html.Div(
-    style={"font-family": "sans-serif", "background-color": BG_COLOR, "color": TEXT_COLOR, "height": "100vh"},
+    style={"display": "flex", "height": "100vh", "backgroundColor": BG_COLOR, "color": TEXT_COLOR},
     children=[
-        dcc.Tabs(
-            id="tabs",
-            value="dashboard",
-            colors={
-                "border": "gray",
-                "primary": "#1f77b4",
-                "background": BG_COLOR,
-            },
-            children=[
-                dcc.Tab(label="Dashboard", value="dashboard", style={"color": TEXT_COLOR}),
-                dcc.Tab(label="Models", value="models", style={"color": TEXT_COLOR}),
+        html.Div(
+            [
+                html.H2("🏠 Dashboard", style={"textAlign": "center", "marginBottom": "2em"}),
+                html.Div(
+                    [
+                        html.Div("Dashboard", id="nav-dashboard", n_clicks=0,
+                                 style={"padding": "10px", "cursor": "pointer"}),
+                        html.Div("Models", id="nav-models", n_clicks=0,
+                                 style={"padding": "10px", "cursor": "pointer"}),
+                    ]
+                ),
             ],
+            style={
+                "width": "220px",
+                "backgroundColor": "#222222" if DARK_MODE else "#f8f8f8",
+                "padding": "20px",
+                "boxShadow": "2px 0 5px rgba(0,0,0,0.2)",
+            },
         ),
-        html.Div(id="tab-content", style={"padding": "2em"}),
+        html.Div(
+            id="main-content",
+            style={"flex": 1, "padding": "2em", "overflowY": "scroll"},
+        ),
     ],
 )
 
 # Register tab callbacks
-register_dashboard_tab(dash_app, client, sensors, INFLUX_ORG, INFLUX_BUCKET_PREFIX, THEME)
-register_models_tab(dash_app)
+@dash_app.callback(
+    Output("main-content", "children"),
+    Output("nav-dashboard", "style"),
+    Output("nav-models", "style"),
+    Input("nav-dashboard", "n_clicks"),
+    Input("nav-models", "n_clicks"),
+)
+def switch_tab(dash_click, model_click):
+    ctx = dash.callback_context
+    if not ctx.triggered:
+        section = "nav-dashboard"
+    else:
+        section = ctx.triggered[0]["prop_id"].split(".")[0]
+
+    base_style = {"padding": "10px", "cursor": "pointer"}
+    active_style = base_style | {"backgroundColor": "#333333" if DARK_MODE else "#dddddd"}
+    
+    if section == "nav-models":
+        return get_models_layout(), base_style, active_style
+    else:
+        return (
+            get_dashboard_layout(THEME, client, sensors, INFLUX_ORG, INFLUX_BUCKET_PREFIX),
+            active_style,
+            base_style,
+        )
+
+
+# Register callbacks that belong specifically to the dashboard tab
+register_dashboard_callbacks(dash_app, client, sensors, INFLUX_ORG, INFLUX_BUCKET_PREFIX, THEME)
 
 
 # ---------- MAIN ----------

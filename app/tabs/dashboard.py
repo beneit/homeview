@@ -3,39 +3,32 @@ import plotly.graph_objects as go
 import pandas as pd
 
 
-def register_dashboard_tab(app, client, sensors, org, bucket_prefix, theme):
-    query_api = client.query_api()
-
-    @app.callback(
-        Output("tab-content", "children"),
-        Input("tabs", "value"),
+def get_dashboard_layout(theme, client, sensors, org, bucket_prefix):
+    return html.Div(
+        [
+            html.H2("🌡️ Environment Dashboard", style={"textAlign": "center"}),
+            html.Label("Select time range:"),
+            dcc.Dropdown(
+                id="time-range",
+                options=[
+                    {"label": "Last 10 minutes", "value": "-10m"},
+                    {"label": "Last 1 hour", "value": "-1h"},
+                    {"label": "Last 6 hours", "value": "-6h"},
+                    {"label": "Last 24 hours", "value": "-24h"},
+                ],
+                value="-1h",
+                clearable=False,
+                style={"width": "200px", "color": "#000000"},
+            ),
+            dcc.Graph(id="temperature-graph"),
+            dcc.Graph(id="humidity-graph"),
+            dcc.Interval(id="update-interval", interval=10_000, n_intervals=0),
+        ]
     )
-    def render_tab(tab):
-        if tab != "dashboard":
-            return []
 
-        return html.Div(
-            [
-                html.H2("🏠 Environment Dashboard", style={"text-align": "center"}),
-                html.Label("Select time range:"),
-                dcc.Dropdown(
-                    id="time-range",
-                    options=[
-                        {"label": "Last 10 minutes", "value": "-10m"},
-                        {"label": "Last 1 hour", "value": "-1h"},
-                        {"label": "Last 6 hours", "value": "-6h"},
-                        {"label": "Last 24 hours", "value": "-24h"},
-                    ],
-                    value="-1h",
-                    clearable=False,
-                    style={"width": "200px", "color": "#000000"},
-                ),
-                dcc.Graph(id="temperature-graph"),
-                dcc.Graph(id="humidity-graph"),
-                dcc.Interval(id="update-interval", interval=10_000, n_intervals=0),
-            ],
-            style={"margin": "2em"},
-        )
+
+def register_dashboard_callbacks(app, client, sensors, org, bucket_prefix, theme):
+    query_api = client.query_api()
 
     @app.callback(
         Output("temperature-graph", "figure"),
@@ -65,7 +58,6 @@ def register_dashboard_tab(app, client, sensors, org, bucket_prefix, theme):
 
                 df["_time"] = pd.to_datetime(df["_time"])
 
-                # Plot temperature if available
                 if "Temperature" in df.columns:
                     temp_fig.add_trace(
                         go.Scatter(
@@ -76,7 +68,6 @@ def register_dashboard_tab(app, client, sensors, org, bucket_prefix, theme):
                         )
                     )
 
-                # Plot humidity if available
                 if "Humidity" in df.columns:
                     hum_fig.add_trace(
                         go.Scatter(
