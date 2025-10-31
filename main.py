@@ -142,4 +142,4 @@ def update_graph(_, time_range):
 # ---------- MAIN ----------
 if __name__ == "__main__":
     threading.Thread(target=acquisition_loop, daemon=True).start()
-    dash_app.run_server(host=HOST, port=PORT, debug=True)
+    dash_app.run(host=HOST, port=PORT, debug=True)
