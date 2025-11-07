@@ -3,7 +3,7 @@ import plotly.graph_objects as go
 import pandas as pd
 
 
-def get_dashboard_layout(theme, client, sensors, org, bucket_prefix):
+def get_layout(theme, client, sensors, org, bucket_prefix):
     return html.Div(
         [
             html.H2("🌡️ Environment Dashboard", style={"textAlign": "center"}),

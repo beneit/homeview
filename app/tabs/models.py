@@ -1,7 +1,7 @@
 from dash import html
 
 
-def get_models_layout():
+def get_layout():
     return html.Div(
         [
             html.H2("📈 Models", style={"textAlign": "center"}),
