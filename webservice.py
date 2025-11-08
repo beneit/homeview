@@ -5,7 +5,6 @@ from dash import dcc, html, Input, Output
 from influxdb_client import InfluxDBClient, Point, WriteOptions
 from influxdb_client.client.write_api import SYNCHRONOUS
 
-from app.sensors.dht import DHTSensor
 from app.tabs import dashboard, models, system
 
 
@@ -25,11 +24,6 @@ HOST = dashboard_config["server"]["host"]
 PORT = dashboard_config["server"]["port"]
 READ_INTERVAL = sensor_config["read_interval_sec"]
 
-# ---------- SENSOR HANDLER MAPPING ----------
-SENSOR_CLASS_MAP = {
-    "DHT11": DHTSensor,
-    # Add future sensors here: "BMP180": BMP180Sensor, etc.
-}
 
 # ---------- DATABASE SETUP ----------
 client = InfluxDBClient(url=INFLUX_URL, token=INFLUX_TOKEN, org=INFLUX_ORG)
@@ -51,11 +45,7 @@ for key, cfg in sensor_config.items():
         continue
     s_type = cfg["type"]
     s_name = cfg["name"]
-    cls = SENSOR_CLASS_MAP.get(s_type)
-    if not cls:
-        print(f"⚠️ No handler for sensor type '{s_type}', skipping {s_name}")
-        continue
-    sensors[key] = {"instance": cls(), "name": s_name}
+    sensors[key] = {"instance": None, "name": s_name}
 
 
 # ---------- DASH APP ----------
@@ -127,7 +117,7 @@ def switch_tab(dash_click, model_click, system_click):
         main_content = system.get_layout()
         styles = (base_style, base_style, active_style)
     else:  # default to dashboard
-        main_content = dashboard.get_layout(THEME, client, sensors, INFLUX_ORG, INFLUX_BUCKET_PREFIX)
+        main_content = dashboard.get_layout(THEME, client, None, INFLUX_ORG, INFLUX_BUCKET_PREFIX)
         styles = (active_style, base_style, base_style)
 
     return (main_content,) + styles
