@@ -85,4 +85,26 @@ def acquisition_loop():
         time.sleep(READ_INTERVAL)
 
 if __name__ == "__main__":
-    threading.Thread(target=acquisition_loop, daemon=True).start()
+    # threading.Thread(target=acquisition_loop, daemon=True).start()
+    while True:
+        for key, sdata in sensors.items():
+            sensor_instance = sdata["instance"]
+            sensor_name = sdata["name"]
+            bucket = sanitize_bucket_name(f"{INFLUX_BUCKET_PREFIX}_{sensor_name}")
+
+            try:
+                reading = sensor_instance.read()
+                if not reading:
+                    print(f"[{datetime.now()}] Failed to read sensor for {bucket}")
+
+                point = Point("readings").time(datetime.now(UTC))
+                for field, value in reading.items():
+                    point = point.field(field.capitalize(), float(value))
+
+                write_api.write(bucket=bucket, org=INFLUX_ORG, record=point)
+                print(f"[{datetime.now()}] Wrote {reading} to {bucket}")
+
+            except Exception as e:
+                print(f"Error reading from {sensor_name}: {e}")
+                time.sleep(15)
+        time.sleep(READ_INTERVAL)
