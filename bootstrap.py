@@ -135,4 +135,4 @@ create_updater_scripts()
 create_restart_watcher()
 
 print("Installation complete")
-print("Run 'bash-scripts/install_services.sh' with sudo to install and start the systemd services.")
+print("Run 'sudo bash-scripts/install_services.sh' with privileges to install and start the systemd services.")

@@ -24,8 +24,7 @@ SENSOR_READ_INTERVAL = sensor_config["read_interval_sec"]
 READ_INTERVAL = sensor_config["read_interval_sec"]
 
 # ---------- SENSOR HANDLER MAPPING ----------
-SENSOR_CLASS_MAP = {"DHT11": DHTSensor, # Add future sensors here: "BMP180": BMP180Sensor, etc.
-}
+SENSOR_CLASS_MAP = {"DHT11": DHTSensor}
 
 # ---------- DATABASE SETUP ----------
 client = InfluxDBClient(url=INFLUX_URL, token=INFLUX_TOKEN, org=INFLUX_ORG)
@@ -50,9 +49,7 @@ for key, cfg in sensor_config.items():
     cls = SENSOR_CLASS_MAP.get(s_type)
     if not cls:
         print(f"⚠️ No handler for sensor type '{s_type}', skipping {s_name}")
-        continue
     sensors[key] = {"instance": cls(), "name": s_name}
-
     # Ensure a bucket exists for each sensor
     bucket_name = sanitize_bucket_name(f"{INFLUX_BUCKET_PREFIX}_{s_name}")
     if bucket_name not in existing_buckets:
@@ -60,6 +57,7 @@ for key, cfg in sensor_config.items():
         buckets_api.create_bucket(bucket_name=bucket_name, org=INFLUX_ORG)
 
 
+print("Starting recorder loop...", flush=True)
 # ---------- DATA ACQUISITION ----------
 def acquisition_loop():
     """Continuously read data and write to InfluxDB."""
@@ -68,19 +66,19 @@ def acquisition_loop():
             sensor_instance = sdata["instance"]
             sensor_name = sdata["name"]
             bucket = sanitize_bucket_name(f"{INFLUX_BUCKET_PREFIX}_{sensor_name}")
-
+            
             try:
                 reading = sensor_instance.read()
                 if not reading:
                     print(f"[{datetime.now()}] Failed to read sensor for {bucket}")
-
+                
                 point = Point("readings").time(datetime.now(UTC))
                 for field, value in reading.items():
                     point = point.field(field.capitalize(), float(value))
-
+                
                 write_api.write(bucket=bucket, org=INFLUX_ORG, record=point)
                 print(f"[{datetime.now()}] Wrote {reading} to {bucket}")
-
+            
             except Exception as e:
                 print(f"Error reading from {sensor_name}: {e}")
         time.sleep(READ_INTERVAL)
