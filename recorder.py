@@ -81,6 +81,7 @@ def acquisition_loop():
             
             except Exception as e:
                 print(f"Error reading from {sensor_name}: {e}")
+                time.sleep(15)
         time.sleep(READ_INTERVAL)
 
 if __name__ == "__main__":
