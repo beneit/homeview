@@ -1,5 +1,6 @@
-from setuptools import setup, find_packages
-import os, sys, getpass
+import os
+import sys
+import getpass
 
 
 PROJECT_ROOT = os.path.dirname(os.path.abspath(__file__))
@@ -90,7 +91,7 @@ LOGFILE={LOG_DIR}/update.log
 echo "[$(date)] Starting update..." >> $LOGFILE
 cd {PROJECT_ROOT} || exit 1
 git pull >> $LOGFILE 2>&1
-{PYTHON_BIN} -m pip install . >> $LOGFILE 2>&1
+{PYTHON_BIN} -m pip install -r requirements.txt >> $LOGFILE 2>&1
 touch /tmp/homeview_restart_trigger
 echo "[$(date)] Update complete." >> $LOGFILE
 """)
@@ -133,15 +134,5 @@ create_service_installer()
 create_updater_scripts()
 create_restart_watcher()
 
-
-setup(
-    name="homeview",
-    version="1.0.0",
-    packages=find_packages(),
-    install_requires=open("requirements.txt").read().splitlines(),
-    python_requires=">=3.9",
-)
-
-print("⚠️  Installation complete.")
-print("Run './homeview/bash-scripts/install_services.sh' with sudo to install and start the systemd services.")
-print("Updater runs as your user, watcher runs as root, so no sudoers edits are needed.")
+print("Installation complete")
+print("Run 'bash-scripts/install_services.sh' with sudo to install and start the systemd services.")
