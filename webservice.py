@@ -98,6 +98,7 @@ dash_app.layout = html.Div(
     ],
 )
 
+
 # Register tab callbacks
 @dash_app.callback(
     Output("main-content", "children"),
