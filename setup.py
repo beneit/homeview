@@ -41,7 +41,7 @@ services = {
 
 def create_service_files():
     for name, svc in services.items():
-        service_path = os.path.join(SERVICE_DIR, name)
+        service_path = os.path.join(SERVICES_SUBDIR, name)
         with open(service_path, "w") as f:
             f.write(f"""[Unit]
 Description={svc['description']}
