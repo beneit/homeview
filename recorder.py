@@ -36,7 +36,7 @@ write_api = client.write_api(write_options=SYNCHRONOUS)
 
 
 def sanitize_bucket_name(name: str) -> str:
-    return name.replace(" ", "_").replace(":", "_")
+    return name.replace(" ", "_")
 
 
 # ---------- SENSOR INITIALIZATION ----------
@@ -78,7 +78,7 @@ def acquisition_loop():
                 
                 write_api.write(bucket=bucket, org=INFLUX_ORG, record=point)
                 print(f"[{datetime.now()}] Wrote {reading} to {bucket}")
-            
+                
             except Exception as e:
                 print(f"Error reading from {sensor_name}: {e}")
                 time.sleep(15)
@@ -91,19 +91,19 @@ if __name__ == "__main__":
             sensor_instance = sdata["instance"]
             sensor_name = sdata["name"]
             bucket = sanitize_bucket_name(f"{INFLUX_BUCKET_PREFIX}_{sensor_name}")
-
+            
             try:
                 reading = sensor_instance.read()
                 if not reading:
                     print(f"[{datetime.now()}] Failed to read sensor for {bucket}")
-
+                
                 point = Point("readings").time(datetime.now(UTC))
                 for field, value in reading.items():
                     point = point.field(field.capitalize(), float(value))
-
+                
                 write_api.write(bucket=bucket, org=INFLUX_ORG, record=point)
                 print(f"[{datetime.now()}] Wrote {reading} to {bucket}")
-
+            
             except Exception as e:
                 print(f"Error reading from {sensor_name}: {e}")
                 time.sleep(15)

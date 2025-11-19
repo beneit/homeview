@@ -13,10 +13,10 @@ def get_layout(theme, client, sensors, org, bucket_prefix):
                 options=[
                     {"label": "Last 10 minutes", "value": "-10m"},
                     {"label": "Last 1 hour", "value": "-1h"},
-                    {"label": "Last 6 hours", "value": "-6h"},
                     {"label": "Last 24 hours", "value": "-24h"},
+                    {"label": "Last 7 days", "value": "-168h"},
                 ],
-                value="-1h",
+                value="-24h",
                 clearable=False,
                 style={"width": "200px", "color": "#000000"},
             ),
