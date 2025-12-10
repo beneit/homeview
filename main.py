@@ -49,13 +49,13 @@ def restart_all_services():
           "restarted.")
 
 
-def rename_sensor(old_name, new_name):
+def rename_bucket(old_name, new_name):
     """
     Moves data from an old data bucket to a newly created one.
     
     Args:
-        old_name (str): The name of the old sensor as specified in the sensors.json configuration file
-        new_name (str): The name of the new sensor.
+        old_name (str): The name of the old bucket as specified in InfluxDB
+        new_name (str): The name of the new bucket.
     """
     stop_services()
     client = InfluxDBClient(url=INFLUX_URL, token=INFLUX_TOKEN, org=INFLUX_ORG)
@@ -64,6 +64,7 @@ def rename_sensor(old_name, new_name):
         print("Bucket renamed successfully.")
     except Exception as e:
         print(f"Could not rename bucket: {e}")
+    client.close()
 
 
 def configure_parser():
@@ -91,12 +92,10 @@ def configure_parser():
     p_restart_all.set_defaults(func=restart_all_services)
     
     # Command: rename-bucket
-    p_rename = subparsers.add_parser('rename-sensor', help=rename_sensor.__doc__.strip().split('\n')[0])
-    p_rename.add_argument('old_sensor', type=str, help='The name of the old sensor as specified in the sensor.json '
-                                                       'configuration file.')
-    p_rename.add_argument('new_sensor', type=str, help='The name of the new sensor as specified in the sensor.json '
-                                                       'configuration file.')
-    p_rename.set_defaults(func=rename_sensor)
+    p_rename = subparsers.add_parser('rename-bucket', help=rename_bucket.__doc__.strip().split('\n')[0])
+    p_rename.add_argument('old_bucket', type=str, help='The name of the old bucket as specified in InfluxDB.')
+    p_rename.add_argument('new_bucket', type=str, help='The name of the new bucket.')
+    p_rename.set_defaults(func=rename_bucket)
     return parser
 
 
@@ -113,8 +112,8 @@ def main():
         sys.exit(1)
     args = parser.parse_args()
     
-    if args.command == 'rename-sensor':
-        args.func(old_name=args.old_sensor, new_name=args.new_sensor)
+    if args.command == 'rename-bucket':
+        args.func(old_name=args.old_bucket, new_name=args.new_bucket)
     elif args.command in ['stop-services', 'stop-all-services', 'restart-services', 'restart-all-services']:
         args.func()
     else:
