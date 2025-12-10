@@ -20,3 +20,7 @@ Run the bootstrap script and start the data collection, dashboard and updating s
 `systemctl disable sensor-dashboard.service`  
 ### Check status
 `systemctl status sensor-dashboard.service`  
+
+## Use main.py
+`python main.py`  
+Prints main.py usage pattern to console. Serves as entry point to manipulate services and data management by hand.  

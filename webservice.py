@@ -1,28 +1,28 @@
 import json
+import logging
 
 import dash
-from dash import dcc, html, Input, Output
-from influxdb_client import InfluxDBClient, Point, WriteOptions
+from dash import html, Input, Output
+from influxdb_client import InfluxDBClient
 from influxdb_client.client.write_api import SYNCHRONOUS
 
 from app.tabs import dashboard, models, system
+from app.util.influxdb import get_bucket_from_sensor
 
 
 # ---------- CONFIG LOADING ----------
 with open("config/dashboard.json") as f:
-    dashboard_config = json.load(f)
+    DASHBOARD_CONFIG = json.load(f)
 with open("config/sensors.json") as f:
-    sensor_config = json.load(f)
+    SENSOR_CONFIG = json.load(f)
 
-INFLUX_URL = dashboard_config["influx"]["url"]
-INFLUX_TOKEN = dashboard_config["influx"]["token"]
-INFLUX_ORG = dashboard_config["influx"]["org"]
-INFLUX_BUCKET_PREFIX = dashboard_config["influx"]["bucket"]
+INFLUX_URL = DASHBOARD_CONFIG["influx"]["url"]
+INFLUX_TOKEN = DASHBOARD_CONFIG["influx"]["token"]
+INFLUX_ORG = DASHBOARD_CONFIG["influx"]["org"]
+INFLUX_BUCKET_PREFIX = DASHBOARD_CONFIG["influx"]["bucket"]
 
-SENSOR_READ_INTERVAL = sensor_config["read_interval_sec"]
-HOST = dashboard_config["server"]["host"]
-PORT = dashboard_config["server"]["port"]
-READ_INTERVAL = sensor_config["read_interval_sec"]
+HOST = DASHBOARD_CONFIG["server"]["host"]
+PORT = DASHBOARD_CONFIG["server"]["port"]
 
 
 # ---------- DATABASE SETUP ----------
@@ -39,14 +39,12 @@ def sanitize_bucket_name(name: str) -> str:
 
 
 # ---------- SENSOR INITIALIZATION ----------
-sensors = {}
-for key, cfg in sensor_config.items():
-    if key == "read_interval_sec":
-        continue
-    s_type = cfg["type"]
-    s_name = cfg["name"]
-    sensors[key] = {"instance": None, "name": s_name}
-
+for node, cfg in SENSOR_CONFIG.items():
+    # Ensure a bucket exists for each sensor
+    bucket_name = get_bucket_from_sensor(INFLUX_BUCKET_PREFIX, node)
+    if bucket_name not in existing_buckets:
+        logging.error(f"Couldn't find bucket: '{bucket_name}' for sensor: '{node}' with name: '{cfg['name']}'")
+    cfg['bucket'] = bucket_name
 
 # ---------- DASH APP ----------
 dash_app = dash.Dash(__name__, suppress_callback_exceptions=True)
@@ -117,14 +115,14 @@ def switch_tab(dash_click, model_click, system_click):
         main_content = system.get_layout()
         styles = (base_style, base_style, active_style)
     else:  # default to dashboard
-        main_content = dashboard.get_layout(THEME, client, None, INFLUX_ORG, INFLUX_BUCKET_PREFIX)
+        main_content = dashboard.get_layout(THEME, client, None, INFLUX_ORG)
         styles = (active_style, base_style, base_style)
 
     return (main_content,) + styles
 
 
 # Register callbacks that belong specifically to the dashboard tab
-dashboard.register_dashboard_callbacks(dash_app, client, sensors, INFLUX_ORG, INFLUX_BUCKET_PREFIX, THEME)
+dashboard.register_dashboard_callbacks(dash_app, client, SENSOR_CONFIG, INFLUX_ORG, THEME)
 
 
 # ---------- MAIN ----------

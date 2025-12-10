@@ -1,9 +1,14 @@
+import pytz
+import logging
 from dash import html, dcc, Input, Output
 import plotly.graph_objects as go
 import pandas as pd
 
 
-def get_layout(theme, client, sensors, org, bucket_prefix):
+local_tz = pytz.timezone("Europe/Berlin")
+
+
+def get_layout(theme, client, sensors, org):
     return html.Div(
         [
             html.H2("🌡️ Environment Dashboard", style={"textAlign": "center"}),
@@ -22,12 +27,12 @@ def get_layout(theme, client, sensors, org, bucket_prefix):
             ),
             dcc.Graph(id="temperature-graph"),
             dcc.Graph(id="humidity-graph"),
-            dcc.Interval(id="update-interval", interval=10_000, n_intervals=0),
+            dcc.Interval(id="update-interval", interval=300000, n_intervals=0),
         ]
     )
 
 
-def register_dashboard_callbacks(app, client, sensors, org, bucket_prefix, theme):
+def register_dashboard_callbacks(app, client, sensors, org, theme):
     query_api = client.query_api()
 
     @app.callback(
@@ -41,40 +46,41 @@ def register_dashboard_callbacks(app, client, sensors, org, bucket_prefix, theme
         hum_fig = go.Figure()
 
         try:
-            for key, sdata in sensors.items():
-                s_name = sdata["name"]
-                bucket = f"{bucket_prefix}_{s_name.replace(' ', '_')}"
+            for node, cfg in sensors.items():
+                name = cfg["name"]
+                bucket = cfg["bucket"]
 
                 query = f"""
                 from(bucket: "{bucket}")
                   |> range(start: {time_range})
-                  |> filter(fn: (r) => r._measurement == "readings")
-                  |> pivot(rowKey:["_time"], columnKey:["_field"], valueColumn:"_value")
+                  |> filter(fn: (r) => r._field == "Temperature" or r._field == "Humidity")
                 """
 
                 df = query_api.query_data_frame(org=org, query=query)
                 if df.empty:
                     continue
 
-                df["_time"] = pd.to_datetime(df["_time"])
+                df["_time"] = pd.to_datetime(df["_time"]).dt.tz_convert(local_tz)
 
-                if "Temperature" in df.columns:
+                if "Temperature" in df['_field'].values:
+                    temp_df = df[df["_field"] == "Temperature"]
                     temp_fig.add_trace(
                         go.Scatter(
-                            x=df["_time"],
-                            y=df["Temperature"],
+                            x=temp_df["_time"],
+                            y=temp_df["_value"],
                             mode="lines+markers",
-                            name=s_name,
+                            name=name,
                         )
                     )
-
-                if "Humidity" in df.columns:
+                
+                if "Humidity" in df['_field'].values:
+                    hum_df = df[df["_field"] == "Humidity"]
                     hum_fig.add_trace(
                         go.Scatter(
-                            x=df["_time"],
-                            y=df["Humidity"],
+                            x=hum_df["_time"],
+                            y=hum_df["_value"],
                             mode="lines+markers",
-                            name=s_name,
+                            name=name,
                         )
                     )
 
@@ -94,6 +100,7 @@ def register_dashboard_callbacks(app, client, sensors, org, bucket_prefix, theme
             )
 
         except Exception as e:
+            logging.error(f"Error in update_graphs callback: {e}")
             temp_fig.add_annotation(text=f"Error loading temperature data: {e}", showarrow=False)
             hum_fig.add_annotation(text=f"Error loading humidity data: {e}", showarrow=False)
 

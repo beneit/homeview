@@ -1,110 +1,135 @@
+import asyncio
 import json
-import threading
+import logging
 import time
-from datetime import datetime, UTC
 
-from influxdb_client import InfluxDBClient, Point, WriteOptions
-from influxdb_client.client.write_api import SYNCHRONOUS
+from influxdb_client import InfluxDBClient
+from bleak import BleakScanner
 
 from app.sensors.dht import DHTSensor
+from app.util.influxdb import get_bucket_from_sensor, write_to_influx
+from app.sensors.nrf import decode_ble_data
 
 
 # ---------- CONFIG LOADING ----------
 with open("config/dashboard.json") as f:
-    dashboard_config = json.load(f)
+    DASHBOARD_CONFIG = json.load(f)
 with open("config/sensors.json") as f:
-    sensor_config = json.load(f)
+    SENSOR_CONFIG = json.load(f)
 
-INFLUX_URL = dashboard_config["influx"]["url"]
-INFLUX_TOKEN = dashboard_config["influx"]["token"]
-INFLUX_ORG = dashboard_config["influx"]["org"]
-INFLUX_BUCKET_PREFIX = dashboard_config["influx"]["bucket"]
+INFLUX_URL = DASHBOARD_CONFIG["influx"]["url"]
+INFLUX_TOKEN = DASHBOARD_CONFIG["influx"]["token"]
+INFLUX_ORG = DASHBOARD_CONFIG["influx"]["org"]
+INFLUX_BUCKET_PREFIX = DASHBOARD_CONFIG["influx"]["bucket"]
 
-SENSOR_READ_INTERVAL = sensor_config["read_interval_sec"]
-READ_INTERVAL = sensor_config["read_interval_sec"]
 
 # ---------- SENSOR HANDLER MAPPING ----------
+# For Pullers
 SENSOR_CLASS_MAP = {"DHT11": DHTSensor}
-
-# ---------- DATABASE SETUP ----------
-client = InfluxDBClient(url=INFLUX_URL, token=INFLUX_TOKEN, org=INFLUX_ORG)
-
-# Check if bucket exists; if not, create it
-buckets_api = client.buckets_api()
-existing_buckets = [b.name for b in buckets_api.find_buckets().buckets]
-write_api = client.write_api(write_options=SYNCHRONOUS)
+# For BLE devices
+BLE_NODES = {}  # maps from ids to node
+LAST_RECORDED_TIME = {}  # maps from ids to timestamps
+GRACE_PERIOD_SECONDS = 0.5  # Should be a bit longer than the burst period but smaller than the interval
 
 
-def sanitize_bucket_name(name: str) -> str:
-    return name.replace(" ", "_")
-
-
-# ---------- SENSOR INITIALIZATION ----------
-sensors = {}
-for key, cfg in sensor_config.items():
-    if key == "read_interval_sec":
-        continue
-    s_type = cfg["type"]
-    s_name = cfg["name"]
-    cls = SENSOR_CLASS_MAP.get(s_type)
-    if not cls:
-        print(f"⚠️ No handler for sensor type '{s_type}', skipping {s_name}")
-    sensors[key] = {"instance": cls(), "name": s_name}
-    # Ensure a bucket exists for each sensor
-    bucket_name = sanitize_bucket_name(f"{INFLUX_BUCKET_PREFIX}_{s_name}")
-    if bucket_name not in existing_buckets:
-        print(f"Creating bucket '{bucket_name}'...")
-        buckets_api.create_bucket(bucket_name=bucket_name, org=INFLUX_ORG)
-
-
-print("Starting recorder loop...", flush=True)
-# ---------- DATA ACQUISITION ----------
-def acquisition_loop():
-    """Continuously read data and write to InfluxDB."""
+async def poll_server_node_task(node, cfg, data_queue):
+    driver = cfg["instance"]
+    interval = cfg["read_interval_sec"]
+    
     while True:
-        for key, sdata in sensors.items():
-            sensor_instance = sdata["instance"]
-            sensor_name = sdata["name"]
-            bucket = sanitize_bucket_name(f"{INFLUX_BUCKET_PREFIX}_{sensor_name}")
-            
-            try:
-                reading = sensor_instance.read()
-                if not reading:
-                    print(f"[{datetime.now()}] Failed to read sensor for {bucket}")
-                
-                point = Point("readings").time(datetime.now(UTC))
-                for field, value in reading.items():
-                    point = point.field(field.capitalize(), float(value))
-                
-                write_api.write(bucket=bucket, org=INFLUX_ORG, record=point)
-                print(f"[{datetime.now()}] Wrote {reading} to {bucket}")
-                
-            except Exception as e:
-                print(f"Error reading from {sensor_name}: {e}")
-                time.sleep(15)
-        time.sleep(READ_INTERVAL)
+        try:
+            data_payload = await driver.read()
+            if data_payload:
+                await data_queue.put((node, data_payload))
+            await asyncio.sleep(interval)
+        
+        except Exception as e:
+            logging.error(f"Error polling {node}: {e}")
+            await asyncio.sleep(60)  # Wait a minute before retrying on error
+
+
+async def influx_writer_task(data_queue, influx_client):
+    """Pulls data from the queue and writes to InfluxDB. data_queue.get format is node, data. node is the name of the
+    node and data is a dict with fields and values"""
+    while True:
+        node, data = await data_queue.get()
+        # remove and reformat data as necessary:
+        cfg = SENSOR_CONFIG[node]
+        for field, value in data.items():
+            if field.lower() not in cfg['measurements'].lower():
+                data.pop(field)
+        # tags = {"sensor_id": node, "location": cfg['name']}
+        tags = {}
+        write_to_influx(influx_client, INFLUX_ORG, cfg["bucket"], cfg["name"], tags, data)
+        data_queue.task_done()
+
+
+async def detection_callback(device, advertisement_data, data_queue):
+    """Decodes BLE data AND performs deduplication check."""
+    data = decode_ble_data(advertisement_data)
+    if data and data['device_id'] in BLE_NODES:
+        ble_id = data['device_id']
+        current_time = time.time()
+        last_time = LAST_RECORDED_TIME.get(ble_id)
+        time_since_last_record = current_time - (last_time if last_time is not None else 0)
+        
+        if time_since_last_record > GRACE_PERIOD_SECONDS or last_time is None:
+            node = BLE_NODES[ble_id]
+            LAST_RECORDED_TIME[ble_id] = current_time
+            await data_queue.put((node, data))
+
+
+async def main():
+    client = InfluxDBClient(url=INFLUX_URL, token=INFLUX_TOKEN, org=INFLUX_ORG)
+    # Check if bucket exists; if not, create it
+    buckets_api = client.buckets_api()
+    existing_buckets = [b.name for b in buckets_api.find_buckets().buckets]
+    
+    # ---------- SENSOR INITIALIZATION ----------
+    for node, cfg in SENSOR_CONFIG.items():
+        s_type = cfg["type"]
+        cls = SENSOR_CLASS_MAP.get(s_type)
+        if cls:
+            cfg['instance'] = cls()
+        # Ensure a bucket exists for each sensor
+        bucket_name = get_bucket_from_sensor(INFLUX_BUCKET_PREFIX, node)
+        if bucket_name not in existing_buckets:
+            logging.info(f"Creating bucket '{bucket_name}'...")
+            buckets_api.create_bucket(bucket_name=bucket_name, org=INFLUX_ORG)
+        cfg['bucket'] = bucket_name
+    
+    data_queue = asyncio.Queue()
+    # Start the central writer consumer task
+    writer_task = asyncio.create_task(influx_writer_task(data_queue, client))
+    
+    # Start all PULL node producer tasks and inventory the BLE devices
+    polling_tasks = []
+    need_ble = False
+    for node, cfg in SENSOR_CONFIG.items():
+        s_type = cfg["type"]
+        if s_type in SENSOR_CLASS_MAP:
+            task = asyncio.create_task(poll_server_node_task(node, cfg, data_queue))
+            polling_tasks.append(task)
+        elif s_type == 'BLE':
+            need_ble = True
+            ble_id = cfg.get('id')
+            if ble_id:
+                BLE_NODES[ble_id] = node
+            else:
+                logging.error((f"No id for sensor type '{s_type}', skipping {node}"))
+        else:
+            logging.error((f"No handler for sensor type '{s_type}', skipping {node}"))
+    
+    # Start the single BLE SCANNER producer task using a context manager
+    if need_ble:
+        logging.info("Starting BLE scanner and polling tasks...")
+        async with BleakScanner(detection_callback=lambda d, ad: detection_callback(d, ad, data_queue)):
+            # Wait indefinitely for everything to run
+            await asyncio.Event().wait()
+
 
 if __name__ == "__main__":
-    # threading.Thread(target=acquisition_loop, daemon=True).start()
-    while True:
-        for key, sdata in sensors.items():
-            sensor_instance = sdata["instance"]
-            sensor_name = sdata["name"]
-            bucket = sanitize_bucket_name(f"{INFLUX_BUCKET_PREFIX}_{sensor_name}")
-            
-            try:
-                reading = sensor_instance.read()
-                if not reading:
-                    print(f"[{datetime.now()}] Failed to read sensor for {bucket}")
-                
-                point = Point("readings").time(datetime.now(UTC))
-                for field, value in reading.items():
-                    point = point.field(field.capitalize(), float(value))
-                
-                write_api.write(bucket=bucket, org=INFLUX_ORG, record=point)
-                print(f"[{datetime.now()}] Wrote {reading} to {bucket}")
-            
-            except Exception as e:
-                print(f"Error reading from {sensor_name}: {e}")
-                time.sleep(15)
-        time.sleep(READ_INTERVAL)
+    try:
+        asyncio.run(main())
+    except KeyboardInterrupt:
+        logging.info("Program stopped manually.")

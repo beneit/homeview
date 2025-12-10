@@ -1,3 +1,5 @@
+import logging
+
 import board
 import adafruit_dht
 
@@ -8,12 +10,9 @@ class DHTSensor:
         self.temperature = None
         self.humidity = None
 
-    def read(self):
-        try:
-            self.temperature = self.sensor.temperature
-            self.humidity = self.sensor.humidity
-        except Exception as e:
-            print(f"Sensor read error: {e}")
+    async def read(self):
+        self.temperature = self.sensor.temperature
+        self.humidity = self.sensor.humidity
         return {
             "Temperature": self.temperature,
             "Humidity": self.humidity
