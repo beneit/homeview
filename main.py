@@ -114,7 +114,7 @@ def main():
     args = parser.parse_args()
     
     if args.command == 'rename-sensor':
-        args.func(old_name=args.old_bucket, new_name=args.new_bucket)
+        args.func(old_name=args.old_sensor, new_name=args.new_sensor)
     elif args.command in ['stop-services', 'stop-all-services', 'restart-services', 'restart-all-services']:
         args.func()
     else:
