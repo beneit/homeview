@@ -1,5 +1,5 @@
 import logging
-import datetime
+from datetime import datetime, timezone
 from influxdb_client import InfluxDBClient, Point, WritePrecision
 from influxdb_client.client.write_api import SYNCHRONOUS
 
@@ -10,13 +10,13 @@ def get_bucket_from_sensor(prefix, sensor) -> str:
 
 def write_to_influx(client, influx_org, bucket, measurement_name, tags, fields):
     write_api = client.write_api(write_options=SYNCHRONOUS)
-    point = Point(measurement_name).time(datetime.utcnow(), WritePrecision.MS)
+    point = Point(measurement_name).time(datetime.now(timezone.utc), WritePrecision.MS)
     for tag, value in tags.items():
         point = point.tag(tag, value)
     for field, value in fields.items():
         point = point.field(field, value)
     write_api.write(bucket=bucket, org=influx_org, record=point)
-    logging.info(f"[{datetime.now()}] Wrote data to {bucket}: {point.to_line_protocol()}")
+    logging.info(f"Wrote data to {bucket}: {point.to_line_protocol()}")
 
 
 def rename_db(client, org, old_bucket_name, new_bucket_name):
