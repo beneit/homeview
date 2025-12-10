@@ -70,11 +70,11 @@ async def influx_writer_task(data_queue, influx_client):
         # tags = {"sensor_id": node, "location": cfg['name']}
         tags = {}
         logging.info(f"Transferring {data} to the InfluxDB writing routine")
-        write_to_influx(influx_client, INFLUX_ORG, cfg["bucket"], cfg["name"], tags, data)
+        await asyncio.to_thread(write_to_influx, influx_client, INFLUX_ORG, cfg["bucket"], cfg["name"], tags, data)
         data_queue.task_done()
 
 
-async def detection_callback(device, advertisement_data, data_queue):
+def detection_callback(device, advertisement_data, data_queue):
     """Decodes BLE data AND performs deduplication check."""
     data = decode_ble_data(advertisement_data)
     if data and data['device_id'] in BLE_NODES:
@@ -86,7 +86,7 @@ async def detection_callback(device, advertisement_data, data_queue):
         if time_since_last_record > GRACE_PERIOD_SECONDS or last_time is None:
             node = BLE_NODES[ble_id]
             LAST_RECORDED_TIME[ble_id] = current_time
-            await data_queue.put((node, data))
+            asyncio.create_task(data_queue.put((node, data)))
 
 
 async def main():
