@@ -65,8 +65,9 @@ async def influx_writer_task(data_queue, influx_client):
         try:
             # remove and reformat data as necessary:
             cfg = SENSOR_CONFIG[node]
-            for field, value in data.items():
-                if field.lower() not in cfg['measurements'].lower():
+            expected_measurements = {key.lower() for key in cfg['measurements'].keys()}
+            for field in list(data.keys()):
+                if field.lower() not in expected_measurements:
                     data.pop(field)
             # tags = {"sensor_id": node, "location": cfg['name']}
             tags = {}
