@@ -8,7 +8,7 @@ import sys
 from influxdb_client import InfluxDBClient
 from bleak import BleakScanner
 
-from app.sensors.dht import DHTSensorDebug as DHTSensor
+from app.sensors.dht import DHTSensor
 from app.util.influxdb import get_bucket_from_sensor, write_to_influx
 from app.sensors.nrf import decode_ble_data
 
@@ -54,7 +54,7 @@ async def poll_server_node_task(node, cfg, data_queue):
         
         except Exception as e:
             logging.error(f"Error polling {node}: {e}")
-            await asyncio.sleep(60)  # Wait a minute before retrying on error
+            await asyncio.sleep(interval)  # Wait a minute (?) before retrying on error
 
 
 async def influx_writer_task(data_queue, influx_client):
