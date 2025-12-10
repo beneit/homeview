@@ -2,6 +2,8 @@ import asyncio
 import json
 import logging
 import time
+import os
+import sys
 
 from influxdb_client import InfluxDBClient
 from bleak import BleakScanner
@@ -10,6 +12,13 @@ from app.sensors.dht import DHTSensor
 from app.util.influxdb import get_bucket_from_sensor, write_to_influx
 from app.sensors.nrf import decode_ble_data
 
+
+LOG_LEVEL = os.environ.get('LOG_LEVEL', 'INFO').upper()
+logging.basicConfig(
+    level=LOG_LEVEL,
+    format='%(asctime)s - %(levelname)s - %(name)s - %(message)s',
+    handlers=[logging.StreamHandler(sys.stdout)]
+)
 
 # ---------- CONFIG LOADING ----------
 with open("config/dashboard.json") as f:

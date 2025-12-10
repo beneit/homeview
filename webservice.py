@@ -1,5 +1,7 @@
 import json
 import logging
+import os
+import sys
 
 import dash
 from dash import html, Input, Output
@@ -9,6 +11,13 @@ from influxdb_client.client.write_api import SYNCHRONOUS
 from app.tabs import dashboard, models, system
 from app.util.influxdb import get_bucket_from_sensor
 
+
+LOG_LEVEL = os.environ.get('LOG_LEVEL', 'INFO').upper()
+logging.basicConfig(
+    level=LOG_LEVEL,
+    format='%(asctime)s - %(levelname)s - %(name)s - %(message)s',
+    handlers=[logging.StreamHandler(sys.stdout)]
+)
 
 # ---------- CONFIG LOADING ----------
 with open("config/dashboard.json") as f:
