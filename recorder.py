@@ -49,7 +49,6 @@ async def poll_server_node_task(node, cfg, data_queue):
         try:
             data_payload = await asyncio.to_thread(driver.read)
             if data_payload:
-                logging.info(f"Putting Polling: {data_payload} into the queue.")
                 await data_queue.put((node, data_payload))
             await asyncio.sleep(interval)
         
@@ -63,16 +62,20 @@ async def influx_writer_task(data_queue, influx_client):
     node and data is a dict with fields and values"""
     while True:
         node, data = await data_queue.get()
-        # remove and reformat data as necessary:
-        cfg = SENSOR_CONFIG[node]
-        for field, value in data.items():
-            if field.lower() not in cfg['measurements'].lower():
-                data.pop(field)
-        # tags = {"sensor_id": node, "location": cfg['name']}
-        tags = {}
-        logging.info(f"Transferring {data} to the InfluxDB writing routine")
-        await asyncio.to_thread(write_to_influx, influx_client, INFLUX_ORG, cfg["bucket"], cfg["name"], tags, data)
-        data_queue.task_done()
+        try:
+            # remove and reformat data as necessary:
+            cfg = SENSOR_CONFIG[node]
+            for field, value in data.items():
+                if field.lower() not in cfg['measurements'].lower():
+                    data.pop(field)
+            # tags = {"sensor_id": node, "location": cfg['name']}
+            tags = {}
+            logging.info(f"Transferring {data} to the InfluxDB writing routine")
+            await asyncio.to_thread(write_to_influx, influx_client, INFLUX_ORG, cfg["bucket"], cfg["name"], tags, data)
+        except Exception as e:
+            logging.error(f"Error while handling data: {data} from {node}: {e}")
+        finally:
+            data_queue.task_done()
 
 
 def detection_callback(device, advertisement_data, data_queue):
@@ -87,7 +90,6 @@ def detection_callback(device, advertisement_data, data_queue):
         if time_since_last_record > GRACE_PERIOD_SECONDS or last_time is None:
             node = BLE_NODES[ble_id]
             LAST_RECORDED_TIME[ble_id] = current_time
-            logging.info(f"putting BLE: {data} into the queue.")
             asyncio.create_task(data_queue.put((node, data)))
 
 
