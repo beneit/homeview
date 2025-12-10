@@ -8,7 +8,7 @@ import sys
 from influxdb_client import InfluxDBClient
 from bleak import BleakScanner
 
-from app.sensors.dht import DHTSensor
+from app.sensors.dht import DHTSensorDebug as DHTSensor
 from app.util.influxdb import get_bucket_from_sensor, write_to_influx
 from app.sensors.nrf import decode_ble_data
 
