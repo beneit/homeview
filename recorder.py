@@ -69,6 +69,7 @@ async def influx_writer_task(data_queue, influx_client):
                 data.pop(field)
         # tags = {"sensor_id": node, "location": cfg['name']}
         tags = {}
+        logging.info(f"Transferring {data} to the InfluxDB writing routine")
         write_to_influx(influx_client, INFLUX_ORG, cfg["bucket"], cfg["name"], tags, data)
         data_queue.task_done()
 
