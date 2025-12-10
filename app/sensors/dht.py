@@ -10,7 +10,7 @@ class DHTSensor:
         self.temperature = None
         self.humidity = None
 
-    async def read(self):
+    def read(self):
         self.temperature = self.sensor.temperature
         self.humidity = self.sensor.humidity
         return {

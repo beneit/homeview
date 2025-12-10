@@ -16,7 +16,7 @@ def write_to_influx(client, influx_org, bucket, measurement_name, tags, fields):
     for field, value in fields.items():
         point = point.field(field, value)
     write_api.write(bucket=bucket, org=influx_org, record=point)
-    logging.info(f"[{datetime.now()}] Wrote data to {bucket}: {point.to_line_protocol()}") #
+    logging.debug(f"[{datetime.now()}] Wrote data to {bucket}: {point.to_line_protocol()}")
 
 
 def rename_db(client, org, old_bucket_name, new_bucket_name):

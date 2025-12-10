@@ -47,7 +47,7 @@ async def poll_server_node_task(node, cfg, data_queue):
     
     while True:
         try:
-            data_payload = await driver.read()
+            data_payload = await asyncio.to_thread(driver.read)
             if data_payload:
                 await data_queue.put((node, data_payload))
             await asyncio.sleep(interval)
