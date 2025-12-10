@@ -49,6 +49,7 @@ async def poll_server_node_task(node, cfg, data_queue):
         try:
             data_payload = await asyncio.to_thread(driver.read)
             if data_payload:
+                logging.info(f"Putting Polling: {data_payload} into the queue.")
                 await data_queue.put((node, data_payload))
             await asyncio.sleep(interval)
         
@@ -86,6 +87,7 @@ def detection_callback(device, advertisement_data, data_queue):
         if time_since_last_record > GRACE_PERIOD_SECONDS or last_time is None:
             node = BLE_NODES[ble_id]
             LAST_RECORDED_TIME[ble_id] = current_time
+            logging.info(f"putting BLE: {data} into the queue.")
             asyncio.create_task(data_queue.put((node, data)))
 
 
