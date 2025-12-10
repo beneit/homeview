@@ -71,7 +71,6 @@ async def influx_writer_task(data_queue, influx_client):
                     data.pop(field)
             # tags = {"sensor_id": node, "location": cfg['name']}
             tags = {}
-            logging.info(f"Transferring {data} to the InfluxDB writing routine")
             await asyncio.to_thread(write_to_influx, influx_client, INFLUX_ORG, cfg["bucket"], cfg["name"], tags, data)
         except Exception as e:
             logging.error(f"Error while handling data: {data} from {node}: {e}")
