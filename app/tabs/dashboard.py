@@ -57,6 +57,10 @@ def register_dashboard_callbacks(app, client, sensors, org, theme):
                 """
 
                 df = query_api.query_data_frame(org=org, query=query)
+                if isinstance(df, list):
+                    if not df:  # Handle case of an empty list
+                        continue
+                    df = pd.concat(df)
                 if df.empty:
                     continue
 
