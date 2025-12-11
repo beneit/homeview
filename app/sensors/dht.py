@@ -7,16 +7,19 @@ import adafruit_dht
 class DHTSensor:
     def __init__(self, pin=board.D4):
         self.sensor = adafruit_dht.DHT11(pin)
-        self.temperature = None
-        self.humidity = None
-
-    def read(self):
-        self.temperature = self.sensor.temperature
-        self.humidity = self.sensor.humidity
+        self.raw_temperature = None
+        self.raw_humidity = None
+    
+    def recalibrated_readings(self):
         return {
-            "Temperature": self.temperature,
-            "Humidity": self.humidity
+            "Temperature": self.raw_temperature - 1,
+            "Humidity": self.raw_humidity - 10
         }
+    
+    def read(self):
+        self.raw_temperature = self.sensor.temperature
+        self.raw_humidity = self.sensor.humidity
+        return self.recalibrated_readings()
 
 
 class DHTSensorDebug:

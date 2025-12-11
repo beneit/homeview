@@ -43,10 +43,6 @@ existing_buckets = [b.name for b in buckets_api.find_buckets().buckets]
 write_api = client.write_api(write_options=SYNCHRONOUS)
 
 
-def sanitize_bucket_name(name: str) -> str:
-    return name.replace(" ", "_").replace(":", "_")
-
-
 # ---------- SENSOR INITIALIZATION ----------
 for node, cfg in SENSOR_CONFIG.items():
     # Ensure a bucket exists for each sensor
@@ -59,7 +55,7 @@ for node, cfg in SENSOR_CONFIG.items():
 dash_app = dash.Dash(__name__, suppress_callback_exceptions=True)
 dash_app.title = "Homeview"
 
-DARK_MODE = True  # easily switchable later
+DARK_MODE = True
 THEME = "plotly_dark" if DARK_MODE else "plotly_white"
 BG_COLOR = "#111111" if DARK_MODE else "#ffffff"
 TEXT_COLOR = "#e0e0e0" if DARK_MODE else "#000000"
@@ -112,10 +108,10 @@ def switch_tab(dash_click, model_click, system_click):
         section = "nav-dashboard"
     else:
         section = ctx.triggered[0]["prop_id"].split(".")[0]
-
+    
     base_style = {"padding": "10px", "cursor": "pointer"}
     active_style = base_style | {"backgroundColor": "#333333" if DARK_MODE else "#dddddd"}
-
+    
     # Select layout based on clicked button
     if section == "nav-models":
         main_content = models.get_layout()
@@ -126,7 +122,7 @@ def switch_tab(dash_click, model_click, system_click):
     else:  # default to dashboard
         main_content = dashboard.get_layout(THEME, client, None, INFLUX_ORG)
         styles = (active_style, base_style, base_style)
-
+    
     return (main_content,) + styles
 
 

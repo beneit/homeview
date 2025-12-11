@@ -34,6 +34,18 @@ def get_layout(theme, client, sensors, org):
 
 def register_dashboard_callbacks(app, client, sensors, org, theme):
     query_api = client.query_api()
+    target_max_points_per_trace = 1500
+
+    def time_range_to_seconds(time_range_str):
+        """Converts InfluxDB range string (e.g., '-24h', '-7d', '-10m') to seconds."""
+        # Simple parsing for standard format: assumes format like "-{number}{unit}"
+        if not time_range_str.startswith('-'):
+            raise ValueError(f"Invalid time range for aggregation window: {time_range_str}")
+
+        value = int(time_range_str[1:-1])
+        unit = time_range_str[-1]
+        units = {'m': 60, 'h': 3600, 'd': 86400, 'w': 604800}
+        return value * units[unit]
 
     @app.callback(
         Output("temperature-graph", "figure"),
@@ -50,11 +62,25 @@ def register_dashboard_callbacks(app, client, sensors, org, theme):
                 name = cfg["name"]
                 bucket = cfg["bucket"]
 
-                query = f"""
-                from(bucket: "{bucket}")
-                  |> range(start: {time_range})
-                  |> filter(fn: (r) => r._field == "Temperature" or r._field == "Humidity")
-                """
+                # --- Dynamic Aggregation Logic ---
+                total_seconds = time_range_to_seconds(time_range)
+                # Calculate required aggregation interval in seconds (Total duration / Target points)
+                aggregation_seconds = total_seconds // target_max_points_per_trace
+                if aggregation_seconds > 1.5 * cfg['read_interval_sec']:
+                    # InfluxDB needs 'every' value as a duration string (e.g., '60s')
+                    aggregation_window = f"{aggregation_seconds}s"
+                    query = f"""
+                    from(bucket: "{bucket}")
+                      |> range(start: {time_range})
+                      |> filter(fn: (r) => r._field == "Temperature" or r._field == "Humidity")
+                      |> aggregateWindow(every: {aggregation_window}, fn: mean, createEmpty: false)
+                    """
+                else:
+                    query = f"""
+                    from(bucket: "{bucket}")
+                      |> range(start: {time_range})
+                      |> filter(fn: (r) => r._field == "Temperature" or r._field == "Humidity")
+                    """
 
                 df = query_api.query_data_frame(org=org, query=query)
                 if isinstance(df, list):
