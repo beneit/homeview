@@ -137,8 +137,15 @@ async def main():
     # Start the single BLE SCANNER producer task using a context manager
     if need_ble:
         logging.info("Starting BLE scanner and polling tasks...")
-        async with BleakScanner(detection_callback=lambda d, ad: detection_callback(d, ad, data_queue)):
-            # Wait indefinitely for everything to run
+        scanner = BleakScanner(detection_callback=lambda d, ad: detection_callback(d, ad, data_queue))
+        # FORCED CLEANUP: 
+        # Attempt to stop any 'zombie' scans before entering the context manager.
+        try:
+            await scanner.stop()
+        except Exception:
+            pass  # Ignore errors if no scan was actually running
+        async with scanner:
+            logging.info("Scanner successfully started and bound to DBus.")
             await asyncio.Event().wait()
 
 
