@@ -1,0 +1,13 @@
+[Unit]
+Description=${description}
+After=network.target influxdb.service
+
+[Service]
+ExecStart=${exec}
+WorkingDirectory=${working_dir}
+Restart=always
+User=${user}
+Environment=PYTHONUNBUFFERED=1
+
+[Install]
+WantedBy=multi-user.target

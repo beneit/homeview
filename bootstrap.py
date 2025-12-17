@@ -1,6 +1,7 @@
 import os
 import sys
 import getpass
+from string import Template
 
 
 PROJECT_ROOT = os.path.dirname(os.path.abspath(__file__))
@@ -18,21 +19,25 @@ for d in [LOG_DIR, SERVICES_SUBDIR, PY_SERVICES_DIR, BASH_SCRIPTS_DIR]:
 
 services = {
     "sensor-dashboard.service": {
+        "template": "templates/generic_service.template",
         "description": "Homeview Web Server",
         "exec": f"{PYTHON_BIN} {PROJECT_ROOT}/webservice.py",
         "user": USER,
     },
     "sensor-recorder.service": {
+        "template": "templates/recorder_service.template",
         "description": "Homeview Sensor Data Recorder",
         "exec": f"{PYTHON_BIN} {PROJECT_ROOT}/recorder.py",
         "user": USER,
     },
     "system-updater.service": {
+        "template": "templates/generic_service.template",
         "description": "Homeview Update Listener",
         "exec": f"{PYTHON_BIN} {PY_SERVICES_DIR}/updater_service.py",
         "user": USER,
     },
     "restart-watcher.service": {
+        "template": "templates/generic_service.template",
         "description": "Homeview Restart Watcher",
         "exec": f"{PYTHON_BIN} {PY_SERVICES_DIR}/restart_watcher.py",
         "user": "root",
@@ -42,24 +47,28 @@ services = {
 
 def create_service_files():
     for name, svc in services.items():
-        service_path = os.path.join(SERVICES_SUBDIR, name)
-        with open(service_path, "w") as f:
-            f.write(f"""[Unit]
-Description={svc['description']}
-After=network.target influxdb.service
+        # 1. Load the specific template file
+        template_path = svc['template']
+        if not os.path.exists(template_path):
+            print(f"Error: Template {template_path} not found.")
+            continue
+        
+        with open(template_path, "r") as t:
+            src = Template(t.read())
 
-[Service]
-ExecStart={svc['exec']}
-WorkingDirectory={PROJECT_ROOT}
-Restart=always
-User={svc['user']}
-Environment=PYTHONUNBUFFERED=1
+        # 2. Prepare the substitution dictionary
+        data = {"description": svc['description'], "exec": svc['exec'], "user": svc['user'],
+            "working_dir": PROJECT_ROOT}
 
-[Install]
-WantedBy=multi-user.target
-""")
-        print(f"Created {service_path}")
-        os.chmod(service_path, 0o644)
+        # 3. Perform substitution and write file
+        final_content = src.safe_substitute(data)
+
+        service_output_path = os.path.join(SERVICES_SUBDIR, name)
+        with open(service_output_path, "w") as f:
+            f.write(final_content)
+
+        os.chmod(service_output_path, 0o644)
+        print(f"Successfully generated: {service_output_path}")
 
 
 def create_service_installer():

@@ -1,0 +1,19 @@
+[Unit]
+Description=${description}
+After=network.target influxdb.service bluetooth.service
+# Restart this service if the bluetooth service restarts, 
+# but ONLY if this service was already supposed to be running.
+PartOf=bluetooth.service 
+
+[Service]
+ExecStartPre=-/usr/bin/bluetoothctl power off
+ExecStartPre=/usr/bin/sleep 1
+ExecStartPre=/usr/bin/bluetoothctl power on
+ExecStart=${exec}
+WorkingDirectory=${working_dir}
+Restart=always
+User=${user}
+Environment=PYTHONUNBUFFERED=1
+
+[Install]
+WantedBy=multi-user.target
