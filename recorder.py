@@ -139,22 +139,19 @@ async def main():
         logging.info("Starting BLE scanner and polling tasks...")
         scanner = BleakScanner(detection_callback=lambda d, ad: detection_callback(d, ad, data_queue))
         # RETRY LOOP: Allow time for the OS to release the adapter
-        max_retries = 3
-        for attempt in range(max_retries):
-            try:
-                await scanner.start()
-                logging.info("Scanner successfully started.")
-                break
-            except Exception as e:
-                logging.warning(f"Scanner start attempt {attempt + 1} failed: {e}")
-                if attempt == max_retries - 1:
-                    raise  # Give up and let systemd handle the service restart
-                await asyncio.sleep(2)
-
+        # FORCED CLEANUP: 
+        # Attempt to stop any 'zombie' scans before entering the context manager.
         try:
+            await scanner.stop()
+        except Exception:
+            pass  # Ignore errors if no scan was actually running
+        async with scanner:
+            logging.info("Scanner successfully started and bound to DBus.")
             await asyncio.Event().wait()
-        finally:
-            await scanner.stop()  # Explicit stop in finally block
+    else:
+        logging.info("No BLE sensors found in config. Script will stay alive for other tasks.")
+        await writer_task  # This keeps the script alive for DHT sensors
+    logging.info("Main function reached the end. Exiting.")
 
 
 if __name__ == "__main__":
