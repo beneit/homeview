@@ -6,12 +6,23 @@ After=network.target influxdb.service bluetooth.service
 PartOf=bluetooth.service 
 
 [Service]
-ExecStartPre=-/usr/bin/bluetoothctl power off
+Type=simple
+# HARDWARE RESET: Force the adapter down and up at the driver level
+ExecStartPre=-/usr/bin/hciconfig hci0 down
 ExecStartPre=/usr/bin/sleep 1
+ExecStartPre=-/usr/bin/hciconfig hci0 up
 ExecStartPre=/usr/bin/bluetoothctl power on
 ExecStart=${exec}
 WorkingDirectory=${working_dir}
+
+# PREVENT RESTART LOOPS: 
+# Wait 10s before trying again and limit to 5 restarts per 2 minutes
 Restart=always
+RestartSec=10
+StartLimitIntervalSec=120
+StartLimitBurst=5
+
+# Important: Ensure 'pi' user is in the 'bluetooth' group
 User=${user}
 Environment=PYTHONUNBUFFERED=1
 
