@@ -40,6 +40,10 @@ BLE_NODES = {}  # maps from ids to node
 LAST_RECORDED_TIME = {}  # maps from ids to timestamps
 GRACE_PERIOD_SECONDS = 0.5  # Should be a bit longer than the burst period but smaller than the interval
 
+# Monitoring
+QUEUE_SIZE_WARNING_THRESHOLD = 50
+QUEUE_SIZE_CHECK_INTERVAL = 30  # seconds
+
 
 async def poll_server_node_task(node, cfg, data_queue):
     driver = cfg["instance"]
@@ -53,13 +57,15 @@ async def poll_server_node_task(node, cfg, data_queue):
             await asyncio.sleep(interval)
         
         except Exception as e:
-            logging.error(f"Error polling {node}: {e}")
+            # logging.error(f"Error polling {node}: {e}") # TODO: Uncomment
             await asyncio.sleep(interval)  # Wait a minute (?) before retrying on error
 
 
 async def influx_writer_task(data_queue, influx_client):
     """Pulls data from the queue and writes to InfluxDB. data_queue.get format is node, data. node is the name of the
     node and data is a dict with fields and values"""
+    write_count = 0
+    last_log_time = time.time()
     while True:
         node, data = await data_queue.get()
         try:
@@ -71,14 +77,43 @@ async def influx_writer_task(data_queue, influx_client):
                     data.pop(field)
             # tags = {"sensor_id": node, "location": cfg['name']}
             tags = {}
+            
+            # Write to client
+            write_start = time.time()
             await asyncio.to_thread(write_to_influx, influx_client, INFLUX_ORG, cfg["bucket"], cfg["name"], tags, data)
+            write_duration = time.time() - write_start
+            write_count += 1
+            
+            # Log slow writes
+            if write_duration > 2.0:
+                logging.warning(f"Slow InfluxDB write detected: {write_duration:.2f}s for {node}")
+
+            # Periodic health log
+            if time.time() - last_log_time > 300:  # Every 5 minutes
+                logging.info(f"Writer task healthy: {write_count} writes completed, queue size: {data_queue.qsize()}")
+                last_log_time = time.time()
+                write_count = 0
         except Exception as e:
             logging.error(f"Error while handling data: {data} from {node}: {e}")
         finally:
             data_queue.task_done()
 
 
-def detection_callback(device, advertisement_data, data_queue):
+async def queue_monitor_task(data_queue):
+    """Monitors queue size and logs warnings if it grows too large"""
+    while True:
+        await asyncio.sleep(QUEUE_SIZE_CHECK_INTERVAL)
+        queue_size = data_queue.qsize()
+
+        if queue_size > QUEUE_SIZE_WARNING_THRESHOLD:
+            logging.warning(f"Queue size is {queue_size}, which exceeds threshold of {QUEUE_SIZE_WARNING_THRESHOLD}. "
+                            f"This suggests InfluxDB writes are slower than data arrival rate, or the writer task may "
+                            f"have issues.")
+        elif queue_size > 10:
+            logging.info(f"Queue size: {queue_size} (normal backlog)")
+
+
+def detection_callback(device, advertisement_data, data_queue, loop):
     """Decodes BLE data AND performs deduplication check."""
     data = decode_ble_data(advertisement_data)
     if data and data['device_id'] in BLE_NODES:
@@ -90,7 +125,7 @@ def detection_callback(device, advertisement_data, data_queue):
         if time_since_last_record > GRACE_PERIOD_SECONDS or last_time is None:
             node = BLE_NODES[ble_id]
             LAST_RECORDED_TIME[ble_id] = current_time
-            asyncio.create_task(data_queue.put((node, data)))
+            asyncio.run_coroutine_threadsafe(data_queue.put((node, data)), loop)
 
 
 async def main():
@@ -115,6 +150,8 @@ async def main():
     data_queue = asyncio.Queue()
     # Start the central writer consumer task
     writer_task = asyncio.create_task(influx_writer_task(data_queue, client))
+    # Start the queue monitoring task
+    monitor_task = asyncio.create_task(queue_monitor_task(data_queue))
     
     # Start all PULL node producer tasks and inventory the BLE devices
     polling_tasks = []
@@ -137,7 +174,8 @@ async def main():
     # Start the single BLE SCANNER producer task using a context manager
     if need_ble:
         logging.info("Starting BLE scanner and polling tasks...")
-        scanner = BleakScanner(detection_callback=lambda d, ad: detection_callback(d, ad, data_queue))
+        loop = asyncio.get_event_loop()
+        scanner = BleakScanner(detection_callback=lambda d, ad: detection_callback(d, ad, data_queue, loop))
         # RETRY LOOP: Allow time for the OS to release the adapter
         # FORCED CLEANUP: 
         # Attempt to stop any 'zombie' scans before entering the context manager.
@@ -150,7 +188,7 @@ async def main():
             await asyncio.Event().wait()
     else:
         logging.info("No BLE sensors found in config. Script will stay alive for other tasks.")
-        await writer_task  # This keeps the script alive for DHT sensors
+        await writer_task  # This keeps the script alive for pull tasks
     logging.info("Main function reached the end. Exiting.")
 
 
