@@ -12,13 +12,27 @@ from app.sensors.dht import DHTSensor
 from app.util.influxdb import get_bucket_from_sensor, write_to_influx
 from app.sensors.nrf import decode_ble_data
 
-
+# ---------- LOGGING ----------
+os.makedirs('logs', exist_ok=True)
 LOG_LEVEL = os.environ.get('LOG_LEVEL', 'INFO').upper()
-logging.basicConfig(
-    level=LOG_LEVEL,
-    format='%(asctime)s - %(levelname)s - %(name)s - %(message)s',
-    handlers=[logging.StreamHandler(sys.stdout)]
+logger = logging.getLogger()
+logger.setLevel(LOG_LEVEL)
+console_handler = logging.StreamHandler(sys.stdout)
+console_handler.setLevel(LOG_LEVEL)
+console_formatter = logging.Formatter('%(asctime)s - %(levelname)s - %(name)s - %(message)s')
+console_handler.setFormatter(console_formatter)
+
+file_handler = logging.handlers.RotatingFileHandler(
+    'logs/recorder.log',
+    maxBytes=10*1024*1024,  # 10MB
+    backupCount=5
 )
+file_handler.setLevel(logging.WARNING)  # Only warnings and errors to file
+file_formatter = logging.Formatter('%(asctime)s - %(levelname)s - %(name)s - %(message)s')
+file_handler.setFormatter(file_formatter)
+
+logger.addHandler(console_handler)
+logger.addHandler(file_handler)
 
 # ---------- CONFIG LOADING ----------
 with open("config/dashboard.json") as f:
@@ -39,6 +53,10 @@ SENSOR_CLASS_MAP = {"DHT11": DHTSensor}
 BLE_NODES = {}  # maps from ids to node
 LAST_RECORDED_TIME = {}  # maps from ids to timestamps
 GRACE_PERIOD_SECONDS = 0.5  # Should be a bit longer than the burst period but smaller than the interval
+
+# BLE Watchdog settings
+BLE_WATCHDOG_TIMEOUT = 300  # 5 minutes - restart scanner if no data received
+LAST_BLE_DATA_TIME = {}  # Track last data time per BLE device
 
 # Monitoring
 QUEUE_SIZE_WARNING_THRESHOLD = 50
@@ -65,6 +83,7 @@ async def influx_writer_task(data_queue, influx_client):
     """Pulls data from the queue and writes to InfluxDB. data_queue.get format is node, data. node is the name of the
     node and data is a dict with fields and values"""
     write_count = 0
+    write_count_per_node = {}
     last_log_time = time.time()
     while True:
         node, data = await data_queue.get()
@@ -83,16 +102,20 @@ async def influx_writer_task(data_queue, influx_client):
             await asyncio.to_thread(write_to_influx, influx_client, INFLUX_ORG, cfg["bucket"], cfg["name"], tags, data)
             write_duration = time.time() - write_start
             write_count += 1
+            write_count_per_node[node] = write_count_per_node.get(node, 0) + 1
             
             # Log slow writes
             if write_duration > 2.0:
-                logging.warning(f"Slow InfluxDB write detected: {write_duration:.2f}s for {node}")
-
+                logging.warning(f"Slow InfluxDB write detected: {write_duration: .2f}s for {node}")
+            
             # Periodic health log
             if time.time() - last_log_time > 300:  # Every 5 minutes
-                logging.info(f"Writer task healthy: {write_count} writes completed, queue size: {data_queue.qsize()}")
+                node_stats = ", ".join([f"{node}: {count}" for node, count in write_count_per_node.items()])
+                logging.info(f"Writer task healthy: {write_count} total writes, queue size: {data_queue.qsize()}")
+                logging.info(f"Writes per node - {node_stats}")
                 last_log_time = time.time()
                 write_count = 0
+                write_count_per_node.clear()
         except Exception as e:
             logging.error(f"Error while handling data: {data} from {node}: {e}")
         finally:
@@ -167,9 +190,9 @@ async def main():
             if ble_id:
                 BLE_NODES[ble_id] = node
             else:
-                logging.error((f"No id for sensor type '{s_type}', skipping {node}"))
+                logging.error(f"No id for sensor type '{s_type}', skipping {node}")
         else:
-            logging.error((f"No handler for sensor type '{s_type}', skipping {node}"))
+            logging.error(f"No handler for sensor type '{s_type}', skipping {node}")
     
     # Start the single BLE SCANNER producer task using a context manager
     if need_ble:
@@ -177,12 +200,12 @@ async def main():
         loop = asyncio.get_event_loop()
         scanner = BleakScanner(detection_callback=lambda d, ad: detection_callback(d, ad, data_queue, loop))
         # RETRY LOOP: Allow time for the OS to release the adapter
-        # FORCED CLEANUP: 
+        # FORCED CLEANUP:
         # Attempt to stop any 'zombie' scans before entering the context manager.
         try:
             await scanner.stop()
         except Exception:
-            pass  # Ignore errors if no scan was actually running
+            pass  # Ignore all errors if no scan was actually running
         async with scanner:
             logging.info("Scanner successfully started and bound to DBus.")
             await asyncio.Event().wait()
