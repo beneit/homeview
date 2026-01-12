@@ -1,6 +1,7 @@
 import asyncio
 import json
 import logging
+from logging.handlers import RotatingFileHandler
 import time
 import os
 import sys
@@ -22,7 +23,7 @@ console_handler.setLevel(LOG_LEVEL)
 console_formatter = logging.Formatter('%(asctime)s - %(levelname)s - %(name)s - %(message)s')
 console_handler.setFormatter(console_formatter)
 
-file_handler = logging.handlers.RotatingFileHandler(
+file_handler = RotatingFileHandler(
     'logs/recorder.log',
     maxBytes=10*1024*1024,  # 10MB
     backupCount=5
