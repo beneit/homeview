@@ -28,7 +28,7 @@ file_handler = RotatingFileHandler(
     maxBytes=10*1024*1024,  # 10MB
     backupCount=5
 )
-file_handler.setLevel(logging.WARNING)  # Only warnings and errors to file
+file_handler.setLevel(logging.INFO)  # Only warnings and errors to file
 file_formatter = logging.Formatter('%(asctime)s - %(levelname)s - %(name)s - %(message)s')
 file_handler.setFormatter(file_formatter)
 
