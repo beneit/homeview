@@ -4,5 +4,7 @@ adafruit-circuitpython-dht
 dash
 plotly
 influxdb-client
+bleak
+pytz
 pandas
 numpy

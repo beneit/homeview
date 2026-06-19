@@ -12,6 +12,8 @@ from bleak import BleakScanner
 from app.sensors.dht import DHTSensor
 from app.util.influxdb import get_bucket_from_sensor, write_to_influx
 from app.sensors.nrf import decode_ble_data
+from app.util.physics import calculate_dew_point, calculate_absolute_humidity
+
 
 # ---------- LOGGING ----------
 os.makedirs('logs', exist_ok=True)
@@ -57,7 +59,9 @@ GRACE_PERIOD_SECONDS = 0.5  # Should be a bit longer than the burst period but s
 
 # BLE Watchdog settings
 BLE_WATCHDOG_TIMEOUT = 300  # 5 minutes - restart scanner if no data received
+BLE_HEARTBEAT_INTERVAL = 30  # Log scanner status every 30 seconds
 LAST_BLE_DATA_TIME = {}  # Track last data time per BLE device
+SCANNER_RESTART_COUNT = 0
 
 # Monitoring
 QUEUE_SIZE_WARNING_THRESHOLD = 50
@@ -97,6 +101,14 @@ async def influx_writer_task(data_queue, influx_client):
                     data.pop(field)
             # tags = {"sensor_id": node, "location": cfg['name']}
             tags = {}
+            
+            # Additional logging of derived quantities
+            if "temperature" in expected_measurements and "humidity" in expected_measurements:
+                temp = data.get('Temperature')
+                humidity = data.get('Humidity')
+                if temp is not None and humidity is not None:
+                    data['DewPoint'] = calculate_dew_point(temp, humidity)
+                    data['AbsoluteHumidity'] = calculate_absolute_humidity(temp, humidity)
             
             # Write to client
             write_start = time.time()
@@ -139,17 +151,23 @@ async def queue_monitor_task(data_queue):
 
 def detection_callback(device, advertisement_data, data_queue, loop):
     """Decodes BLE data AND performs deduplication check."""
-    data = decode_ble_data(advertisement_data)
-    if data and data['device_id'] in BLE_NODES:
-        ble_id = data['device_id']
-        current_time = time.time()
-        last_time = LAST_RECORDED_TIME.get(ble_id)
-        time_since_last_record = current_time - (last_time if last_time is not None else 0)
-        
-        if time_since_last_record > GRACE_PERIOD_SECONDS or last_time is None:
-            node = BLE_NODES[ble_id]
-            LAST_RECORDED_TIME[ble_id] = current_time
-            asyncio.run_coroutine_threadsafe(data_queue.put((node, data)), loop)
+    try:
+        data = decode_ble_data(advertisement_data)
+        if data and data['device_id'] in BLE_NODES:
+            ble_id = data['device_id']
+            current_time = time.time()
+            last_time = LAST_RECORDED_TIME.get(ble_id)
+            time_since_last_record = current_time - (last_time if last_time is not None else 0)
+    
+            # Update last data time for watchdog
+            LAST_BLE_DATA_TIME[ble_id] = current_time
+            
+            if time_since_last_record > GRACE_PERIOD_SECONDS or last_time is None:
+                node = BLE_NODES[ble_id]
+                LAST_RECORDED_TIME[ble_id] = current_time
+                asyncio.run_coroutine_threadsafe(data_queue.put((node, data)), loop)
+    except Exception as e:
+        logging.error(f"Error in detection_callback: {e}", exc_info=True)
 
 
 async def main():

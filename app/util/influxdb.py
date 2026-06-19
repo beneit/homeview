@@ -15,8 +15,14 @@ def write_to_influx(client, influx_org, bucket, measurement_name, tags, fields):
         point = point.tag(tag, value)
     for field, value in fields.items():
         point = point.field(field, value)
-    write_api.write(bucket=bucket, org=influx_org, record=point)
-    logging.debug(f"Wrote data to {bucket}: {point.to_line_protocol()}")
+    if not point._fields:
+        logging.warning(f"Failed to write data: No data for Measurement '{measurement_name}'.")
+        return
+    try:
+        write_api.write(bucket=bucket, org=influx_org, record=point)
+        logging.debug(f"Wrote data to {bucket}: {point.to_line_protocol()}")
+    except Exception as e:
+        logging.error(f"Error when writing to InfluxDB: {e}")
 
 
 def rename_db(client, org, old_bucket_name, new_bucket_name):

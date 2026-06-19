@@ -24,8 +24,12 @@ def decode_ble_data(data):
                 batt_ok = bool(status_flags & (1 << 1))
     
                 # Rescale temperature and humidity
-                temperature = temp_scaled / 100.0
-                humidity = humid_scaled / 100.0
+                if sensor_ok:
+                    temperature = temp_scaled / 100.0
+                    humidity = humid_scaled / 100.0
+                else:
+                    temperature = None
+                    humidity = None
                 return {"device_id": device_id,
                         "sensor_ok": sensor_ok,
                         "batt_ok": batt_ok,

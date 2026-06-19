@@ -4,6 +4,8 @@
 ## Installation Instructions
 `git clone https://github.com/beneit/homeview.git`  
 Consider creating a virtual environment  
+Install required packages  
+`pip install -r requirements.txt`
 Run the bootstrap script and start the data collection, dashboard and updating services  
 `python bootstrap.py`  
 `sudo bash-scripts/install_services.sh`  
