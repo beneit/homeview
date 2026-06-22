@@ -1,0 +1,188 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Overview</title>
+<style>
+  :root {
+    --bg: #f7f7f5;
+    --card-bg: #ffffff;
+    --border: #ddd9d0;
+    --text: #1d1d1b;
+    --text-muted: #6e6c65;
+    --arrow: #8c8a82;
+    --font-sans: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+    --font-mono: "SFMono-Regular", Consolas, "Liberation Mono", Menlo, monospace;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #14161a;
+      --card-bg: #1b1e23;
+      --border: #2c2f35;
+      --text: #e8e7e3;
+      --text-muted: #9a988f;
+      --arrow: #74726b;
+    }
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    background: var(--bg);
+    color: var(--text);
+    font-family: var(--font-sans);
+  }
+  .card {
+    max-width: 920px;
+    margin: 0 auto;
+    background: var(--card-bg);
+    border: 1px solid var(--border);
+    border-radius: 12px;
+    padding: 18px 22px 20px;
+  }
+  h1 {
+    font-size: 15px;
+    font-weight: 600;
+    margin: 0 0 14px;
+  }
+  .grid {
+    display: grid;
+    align-items: center;
+    row-gap: 10px;
+    column-gap: 6px;
+  }
+  .rowlabel {
+    font-size: 12px;
+    color: var(--text-muted);
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+    padding-right: 10px;
+    white-space: nowrap;
+  }
+  .name {
+    font-size: 12px;
+    font-weight: 600;
+    color: var(--text-muted);
+    text-align: center;
+  }
+  .value {
+    font-family: var(--font-mono);
+    font-size: 20px;
+    text-align: center;
+    white-space: nowrap;
+  }
+  .value.stale { color: var(--text-muted); opacity: 0.5; }
+  .arrow {
+    font-size: 18px;
+    color: var(--arrow);
+    text-align: center;
+    line-height: 1;
+  }
+  .updated {
+    font-size: 11px;
+    color: var(--text-muted);
+    margin-top: 14px;
+    text-align: right;
+  }
+  .error { color: #c0392b; font-size: 13px; }
+</style>
+</head>
+<body>
+<div class="card">
+  <h1>Overview</h1>
+  <div class="grid" id="grid"></div>
+  <div class="updated" id="updated"></div>
+</div>
+
+<script>
+// Refresh interval (seconds) is handed to the iframe via ?refresh=NN.
+var REFRESH_SEC = parseInt(new URLSearchParams(location.search).get('refresh') || '30', 10);
+
+function colorFor(scale, value) {
+  if (!scale || value === null || value === undefined) return null;
+  var stops = scale.stops || [];
+  for (var i = 0; i < stops.length; i++) {
+    if (stops[i].max === null || stops[i].max === undefined || value <= stops[i].max) {
+      return stops[i].color;
+    }
+  }
+  return stops.length ? stops[stops.length - 1].color : null;
+}
+
+function fmt(field, value) {
+  if (value === null || value === undefined) return '\u2014';
+  if (field === 'Temperature') return value.toFixed(1) + '\u00B0C';
+  if (field === 'Humidity') return Math.round(value) + '%';
+  return (Math.round(value * 10) / 10).toString();
+}
+
+function arrowBetween(left, right) {
+  if (left === null || left === undefined || right === null || right === undefined) return '\u2192';
+  if (right > left) return '\u2197';       // right-and-up
+  if (right < left) return '\u2198';       // right-and-down
+  return '\u2192';
+}
+
+function render(data) {
+  var grid = document.getElementById('grid');
+  var sensors = data.sensors || [];
+  var fields = data.fields || [];
+  var n = sensors.length;
+  if (!n) { grid.innerHTML = '<div class="rowlabel">No sensors configured</div>'; return; }
+
+  // columns: rowlabel + [value, arrow] for each gap + final value
+  var cols = ['max-content', '1fr'];
+  for (var i = 1; i < n; i++) cols.push('auto', '1fr');
+  grid.style.gridTemplateColumns = cols.join(' ');
+  grid.innerHTML = '';
+
+  // header row: blank label, then names with blank arrow cells between
+  grid.appendChild(cell('', 'rowlabel'));
+  sensors.forEach(function (s, i) {
+    grid.appendChild(cell(s.name, 'name'));
+    if (i < n - 1) grid.appendChild(cell('', 'arrow'));
+  });
+
+  // one row per field
+  fields.forEach(function (field) {
+    grid.appendChild(cell(field, 'rowlabel'));
+    var useColor = data.color_scale && data.color_scale.field === field;
+    sensors.forEach(function (s, i) {
+      var v = s[field];
+      var c = cell(fmt(field, v), 'value' + (v === null || v === undefined ? ' stale' : ''));
+      if (useColor) {
+        var col = colorFor(data.color_scale, v);
+        if (col) c.style.color = col;
+      }
+      grid.appendChild(c);
+      if (i < n - 1) {
+        grid.appendChild(cell(arrowBetween(v, sensors[i + 1][field]), 'arrow'));
+      }
+    });
+  });
+
+  document.getElementById('updated').textContent = 'Updated ' + new Date().toLocaleTimeString();
+}
+
+function cell(text, cls) {
+  var d = document.createElement('div');
+  d.className = cls;
+  d.textContent = text;
+  return d;
+}
+
+function load() {
+  fetch('/api/overview')
+    .then(function (r) { return r.json(); })
+    .then(render)
+    .catch(function (e) {
+      document.getElementById('updated').innerHTML =
+        '<span class="error">Could not reach /api/overview</span>';
+    });
+}
+
+load();
+if (REFRESH_SEC > 0) setInterval(load, REFRESH_SEC * 1000);
+</script>
+</body>
+</html>

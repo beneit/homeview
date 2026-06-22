@@ -5,11 +5,12 @@ import sys
 
 import dash
 from dash import html, Input, Output
+from flask import jsonify
 from influxdb_client import InfluxDBClient
 from influxdb_client.client.write_api import SYNCHRONOUS
 
 from app.tabs import dashboard, models, system
-from app.util.influxdb import get_bucket_from_sensor
+from app.util.influxdb import get_bucket_from_sensor, get_latest_reading
 
 
 LOG_LEVEL = os.environ.get('LOG_LEVEL', 'INFO').upper()
@@ -32,6 +33,11 @@ INFLUX_BUCKET_PREFIX = DASHBOARD_CONFIG["influx"]["bucket"]
 
 HOST = DASHBOARD_CONFIG["server"]["host"]
 PORT = DASHBOARD_CONFIG["server"]["port"]
+
+TIMEZONE = DASHBOARD_CONFIG.get("timezone", "Europe/Berlin")
+DASH_CFG = DASHBOARD_CONFIG["dashboard"]
+# plots sub-config gets the timezone injected so the plot code can localize times
+PLOTS_CFG = {**DASH_CFG["plots"], "timezone": TIMEZONE}
 
 
 # ---------- DATABASE SETUP ----------
@@ -59,6 +65,93 @@ DARK_MODE = True
 THEME = "plotly_dark" if DARK_MODE else "plotly_white"
 BG_COLOR = "#111111" if DARK_MODE else "#ffffff"
 TEXT_COLOR = "#e0e0e0" if DARK_MODE else "#000000"
+
+
+# ---------- JSON API FOR THE MODULAR HTML COMPONENTS ----------
+# The overview and humidity-advisor widgets are standalone HTML/JS files in
+# assets/. They are completely decoupled from Python and just poll these two
+# same-origin endpoints for live readings. Presentation config (sensor order,
+# colour scale, ...) is served alongside the data so the HTML stays a dumb
+# renderer driven entirely by config/dashboard.json.
+
+def _latest_value(bucket, field, lookback):
+    reading = get_latest_reading(client, INFLUX_ORG, bucket, [field], lookback)
+    entry = reading.get(field)
+    return entry["value"] if entry else None
+
+
+@dash_app.server.route("/api/overview")
+def api_overview():
+    ov = DASH_CFG["overview"]
+    fields = ov.get("fields", ["Temperature", "Humidity"])
+    lookback = ov.get("lookback", "-1h")
+    sensors_out = []
+    for node in ov.get("sensor_order", []):
+        cfg = SENSOR_CONFIG.get(node)
+        if not cfg:
+            logging.warning(f"overview sensor_order references unknown sensor '{node}'")
+            continue
+        readings = get_latest_reading(client, INFLUX_ORG, cfg["bucket"], fields, lookback)
+        entry = {"node": node, "name": cfg.get("name", node)}
+        for field in fields:
+            r = readings.get(field)
+            entry[field] = r["value"] if r else None
+            entry[f"{field}__time"] = r["time"] if r else None
+        sensors_out.append(entry)
+    return jsonify({
+        "sensors": sensors_out,
+        "fields": fields,
+        "color_scale": ov.get("color_scale"),
+    })
+
+
+@dash_app.server.route("/api/advisor")
+def api_advisor():
+    adv = DASH_CFG["advisor"]
+    lookback = adv.get("lookback", "-1h")
+    indoor = SENSOR_CONFIG.get(adv["indoor_sensor"])
+    outdoor = SENSOR_CONFIG.get(adv["outdoor_sensor"])
+    
+    def pair(cfg):
+        if not cfg:
+            return {"temp": None, "rh": None}
+        return {
+            "temp": _latest_value(cfg["bucket"], "Temperature", lookback),
+            "rh": _latest_value(cfg["bucket"], "Humidity", lookback),
+        }
+    
+    return jsonify({"indoor": pair(indoor), "outdoor": pair(outdoor)})
+
+
+# ---------- DASHBOARD TAB LAYOUT (config-driven section order) ----------
+def build_dashboard_tab(theme):
+    components = DASH_CFG.get("components", {})
+    children = []
+    for section in DASH_CFG.get("sections", ["plots"]):
+        if section == "plots":
+            children.append(dashboard.get_layout(theme, PLOTS_CFG))
+            continue
+        comp = components.get(section)
+        if not comp:
+            logging.warning(f"dashboard.sections lists '{section}' but no component is configured")
+            continue
+        src = comp["src"]
+        height = comp.get("height", 300)
+        refresh = comp.get("refresh_sec", 0)
+        children.append(
+            html.Iframe(
+                id=f"{section}-iframe",
+                src=f"/assets/{src}?refresh={refresh}",
+                style={
+                    "width": "100%",
+                    "height": f"{height}px",
+                    "border": "none",
+                    "marginBottom": "1.5em",
+                },
+            )
+        )
+    return html.Div(children)
+
 
 dash_app.layout = html.Div(
     style={"display": "flex", "height": "100vh", "backgroundColor": BG_COLOR, "color": TEXT_COLOR},
@@ -108,10 +201,10 @@ def switch_tab(dash_click, model_click, system_click):
         section = "nav-dashboard"
     else:
         section = ctx.triggered[0]["prop_id"].split(".")[0]
-    
+
     base_style = {"padding": "10px", "cursor": "pointer"}
     active_style = base_style | {"backgroundColor": "#333333" if DARK_MODE else "#dddddd"}
-    
+
     # Select layout based on clicked button
     if section == "nav-models":
         main_content = models.get_layout()
@@ -120,14 +213,14 @@ def switch_tab(dash_click, model_click, system_click):
         main_content = system.get_layout()
         styles = (base_style, base_style, active_style)
     else:  # default to dashboard
-        main_content = dashboard.get_layout(THEME, client, None, INFLUX_ORG)
+        main_content = build_dashboard_tab(THEME)
         styles = (active_style, base_style, base_style)
-    
+
     return (main_content,) + styles
 
 
 # Register callbacks that belong specifically to the dashboard tab
-dashboard.register_dashboard_callbacks(dash_app, client, SENSOR_CONFIG, INFLUX_ORG, THEME)
+dashboard.register_dashboard_callbacks(dash_app, client, SENSOR_CONFIG, INFLUX_ORG, THEME, PLOTS_CFG)
 
 
 # ---------- MAIN ----------

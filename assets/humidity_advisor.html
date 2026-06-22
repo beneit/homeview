@@ -1,0 +1,329 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Window humidity advisor</title>
+<style>
+  :root {
+    --bg: #f7f7f5;
+    --card-bg: #ffffff;
+    --border: #ddd9d0;
+    --text: #1d1d1b;
+    --text-muted: #6e6c65;
+    --dry-bg: #e3f3ea;
+    --dry-text: #1f6b3f;
+    --wet-bg: #fbeee0;
+    --wet-text: #92531a;
+    --neutral-bg: #efeeea;
+    --neutral-text: #5c5b56;
+    --font-sans: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+    --font-mono: "SFMono-Regular", Consolas, "Liberation Mono", Menlo, monospace;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #14161a;
+      --card-bg: #1b1e23;
+      --border: #2c2f35;
+      --text: #e8e7e3;
+      --text-muted: #9a988f;
+      --dry-bg: #16332353;
+      --dry-bg: #16332353;
+      --dry-text: #6fd99a;
+      --wet-bg: #3a2a1240;
+      --wet-text: #e8a25c;
+      --neutral-bg: #232629;
+      --neutral-text: #aaa8a0;
+    }
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    background: var(--bg);
+    color: var(--text);
+    font-family: var(--font-sans);
+  }
+  .card {
+    max-width: 640px;
+    margin: 0 auto;
+    background: var(--card-bg);
+    border: 1px solid var(--border);
+    border-radius: 12px;
+    padding: 24px 28px 28px;
+  }
+  h1 {
+    font-size: 17px;
+    font-weight: 600;
+    margin: 0 0 4px;
+  }
+  .subtitle {
+    font-size: 13px;
+    color: var(--text-muted);
+    margin: 0 0 16px;
+    line-height: 1.5;
+  }
+  .controls {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    margin: 0 0 18px;
+    flex-wrap: wrap;
+  }
+  .pull-btn {
+    font-family: var(--font-sans);
+    font-size: 12px;
+    color: var(--text);
+    background: var(--neutral-bg);
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    padding: 6px 12px;
+    cursor: pointer;
+  }
+  .pull-status {
+    font-size: 11px;
+    color: var(--text-muted);
+  }
+  .columns {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 24px;
+  }
+  @media (max-width: 480px) {
+    .columns { grid-template-columns: 1fr; }
+  }
+  .col-label {
+    font-size: 13px;
+    font-weight: 600;
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+    color: var(--text-muted);
+    margin-bottom: 12px;
+  }
+  .field { margin-bottom: 14px; }
+  .field label {
+    display: block;
+    font-size: 12px;
+    color: var(--text-muted);
+    margin-bottom: 4px;
+  }
+  .field .row {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+  }
+  input[type="range"] {
+    flex: 1;
+    accent-color: var(--text);
+  }
+  .readout {
+    font-family: var(--font-mono);
+    font-size: 13px;
+    min-width: 54px;
+    text-align: right;
+  }
+  .derived {
+    font-family: var(--font-mono);
+    font-size: 12px;
+    color: var(--text-muted);
+    margin-top: 10px;
+    line-height: 1.6;
+  }
+  .verdict {
+    margin-top: 22px;
+    border-radius: 10px;
+    padding: 14px 16px;
+    background: var(--neutral-bg);
+    color: var(--neutral-text);
+  }
+  .verdict.dry { background: var(--dry-bg); color: var(--dry-text); }
+  .verdict.wet { background: var(--wet-bg); color: var(--wet-text); }
+  .verdict-title {
+    font-size: 14px;
+    font-weight: 600;
+    margin: 0 0 4px;
+  }
+  .verdict-body {
+    font-size: 13px;
+    margin: 0;
+    line-height: 1.5;
+  }
+  .updated {
+    font-size: 11px;
+    color: var(--text-muted);
+    margin-top: 14px;
+    text-align: right;
+  }
+</style>
+</head>
+<body>
+
+<div class="card">
+  <h1>Window humidity advisor</h1>
+  <p class="subtitle">Compares the actual moisture content of indoor and outdoor air (not just %RH) to estimate whether opening a window right now will dry the room out or add moisture.</p>
+
+  <div class="controls">
+    <button type="button" class="pull-btn" id="pullBtn">&#8635; Pull live readings</button>
+    <span class="pull-status" id="pullStatus"></span>
+  </div>
+
+  <div class="columns">
+    <div>
+      <div class="col-label">Indoor</div>
+      <div class="field">
+        <label for="inT">Temperature</label>
+        <div class="row">
+          <input type="range" id="inT" min="5" max="35" step="0.1" value="20">
+          <span class="readout" id="inT-out">20.0&deg;C</span>
+        </div>
+      </div>
+      <div class="field">
+        <label for="inRH">Relative humidity</label>
+        <div class="row">
+          <input type="range" id="inRH" min="20" max="100" step="1" value="80">
+          <span class="readout" id="inRH-out">80%</span>
+        </div>
+      </div>
+      <div class="derived" id="inDerived">Dew point &mdash; &middot; Absolute humidity &mdash;</div>
+    </div>
+
+    <div>
+      <div class="col-label">Outdoor</div>
+      <div class="field">
+        <label for="outT">Temperature</label>
+        <div class="row">
+          <input type="range" id="outT" min="-20" max="45" step="0.1" value="22">
+          <span class="readout" id="outT-out">22.0&deg;C</span>
+        </div>
+      </div>
+      <div class="field">
+        <label for="outRH">Relative humidity</label>
+        <div class="row">
+          <input type="range" id="outRH" min="20" max="100" step="1" value="72">
+          <span class="readout" id="outRH-out">72%</span>
+        </div>
+      </div>
+      <div class="derived" id="outDerived">Dew point &mdash; &middot; Absolute humidity &mdash;</div>
+    </div>
+  </div>
+
+  <div class="verdict" id="verdict">
+    <p class="verdict-title" id="verdictTitle">&mdash;</p>
+    <p class="verdict-body" id="verdictBody">&mdash;</p>
+  </div>
+
+  <div class="updated" id="updated"></div>
+</div>
+
+<script>
+// Magnus-Tetens saturation vapor pressure (hPa), T in Celsius
+function saturationVaporPressure(tC) {
+  return 6.112 * Math.exp((17.62 * tC) / (243.12 + tC));
+}
+
+// Dew point (Celsius) from temperature and relative humidity
+function dewPoint(tC, rh) {
+  var e = (rh / 100) * saturationVaporPressure(tC);
+  var gamma = Math.log(e / 6.112);
+  return (243.12 * gamma) / (17.62 - gamma);
+}
+
+// Absolute humidity (g/m3) from temperature and relative humidity
+function absoluteHumidity(tC, rh) {
+  var e = (rh / 100) * saturationVaporPressure(tC);
+  return 216.7 * e / (tC + 273.15);
+}
+
+function fmtT(v) { return v.toFixed(1) + '\u00B0C'; }
+function fmtRH(v) { return Math.round(v) + '%'; }
+
+function update() {
+  var inT = parseFloat(document.getElementById('inT').value);
+  var inRH = parseFloat(document.getElementById('inRH').value);
+  var outT = parseFloat(document.getElementById('outT').value);
+  var outRH = parseFloat(document.getElementById('outRH').value);
+
+  document.getElementById('inT-out').textContent = fmtT(inT);
+  document.getElementById('inRH-out').textContent = fmtRH(inRH);
+  document.getElementById('outT-out').textContent = fmtT(outT);
+  document.getElementById('outRH-out').textContent = fmtRH(outRH);
+
+  var inDP = dewPoint(inT, inRH);
+  var outDP = dewPoint(outT, outRH);
+  var inAH = absoluteHumidity(inT, inRH);
+  var outAH = absoluteHumidity(outT, outRH);
+
+  document.getElementById('inDerived').textContent =
+    'Dew point ' + inDP.toFixed(1) + '\u00B0C \u00B7 Absolute humidity ' + inAH.toFixed(1) + ' g/m\u00B3';
+  document.getElementById('outDerived').textContent =
+    'Dew point ' + outDP.toFixed(1) + '\u00B0C \u00B7 Absolute humidity ' + outAH.toFixed(1) + ' g/m\u00B3';
+
+  var diff = outAH - inAH;
+  var verdict = document.getElementById('verdict');
+  var title = document.getElementById('verdictTitle');
+  var body = document.getElementById('verdictBody');
+
+  verdict.classList.remove('dry', 'wet');
+
+  if (diff < -0.2) {
+    verdict.classList.add('dry');
+    title.textContent = 'Opening windows would dry the room';
+    body.textContent = 'Outside air holds ' + Math.abs(diff).toFixed(1) +
+      ' g/m\u00B3 less water than inside. Once temperatures even out, indoor humidity should drop.';
+  } else if (diff > 0.2) {
+    verdict.classList.add('wet');
+    title.textContent = 'Opening windows would add moisture';
+    body.textContent = 'Outside air holds ' + diff.toFixed(1) +
+      ' g/m\u00B3 more water than inside, even if its %RH looks lower. Expect higher humidity once it mixes in.';
+  } else {
+    title.textContent = 'Roughly a wash';
+    body.textContent = 'Indoor and outdoor air hold about the same amount of moisture, so opening windows will not move humidity much either way.';
+  }
+
+  document.getElementById('updated').textContent =
+    'Updated ' + new Date().toLocaleTimeString();
+}
+
+['inT', 'inRH', 'outT', 'outRH'].forEach(function (id) {
+  document.getElementById(id).addEventListener('input', update);
+});
+
+// ---- Live prefill from the dashboard API ----
+// Clamp an incoming value to a slider's own min/max so out-of-range live
+// readings still land somewhere sensible.
+function setSlider(id, value) {
+  if (value === null || value === undefined) return;
+  var el = document.getElementById(id);
+  var min = parseFloat(el.min), max = parseFloat(el.max);
+  el.value = Math.max(min, Math.min(max, value));
+}
+
+function pullLive() {
+  var status = document.getElementById('pullStatus');
+  status.textContent = 'Fetching\u2026';
+  fetch('/api/advisor')
+    .then(function (r) { return r.json(); })
+    .then(function (d) {
+      if (d.indoor) { setSlider('inT', d.indoor.temp); setSlider('inRH', d.indoor.rh); }
+      if (d.outdoor) { setSlider('outT', d.outdoor.temp); setSlider('outRH', d.outdoor.rh); }
+      update();
+      status.textContent = 'Prefilled from sensors at ' + new Date().toLocaleTimeString() +
+        ' \u2014 sliders stay editable.';
+    })
+    .catch(function () {
+      status.textContent = 'Could not reach /api/advisor \u2014 using manual values.';
+    });
+}
+
+document.getElementById('pullBtn').addEventListener('click', pullLive);
+
+update();      // draw with defaults first so the widget is never blank
+pullLive();    // then prefill once from live sensors
+
+// Optional auto-refresh: only if the iframe was given ?refresh=NN with NN > 0.
+// Default config keeps this at 0 so manual adjustments are never overwritten.
+var REFRESH_SEC = parseInt(new URLSearchParams(location.search).get('refresh') || '0', 10);
+if (REFRESH_SEC > 0) setInterval(pullLive, REFRESH_SEC * 1000);
+</script>
+
+</body>
+</html>

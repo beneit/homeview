@@ -25,6 +25,47 @@ def write_to_influx(client, influx_org, bucket, measurement_name, tags, fields):
         logging.error(f"Error when writing to InfluxDB: {e}")
 
 
+def get_latest_reading(client, org, bucket, fields, lookback="-1h"):
+    """
+    Returns the most recent value for each requested field in a bucket.
+
+    Args:
+        client: An InfluxDBClient.
+        org (str): The InfluxDB organization.
+        bucket (str): The bucket to read from.
+        fields (list[str]): Field names to fetch (e.g. ["Temperature", "Humidity"]).
+        lookback (str): How far back to look for the last point (Flux duration).
+
+    Returns:
+        dict: {field_name: {"value": float, "time": iso8601_str}} for fields that
+              had a point within the lookback window. Missing/offline fields are
+              simply absent from the dict.
+    """
+    if not fields:
+        return {}
+    query_api = client.query_api()
+    field_filter = " or ".join([f'r._field == "{f}"' for f in fields])
+    query = f'''
+        from(bucket: "{bucket}")
+          |> range(start: {lookback})
+          |> filter(fn: (r) => {field_filter})
+          |> last()
+    '''
+    result = {}
+    try:
+        tables = query_api.query(query, org=org)
+        for table in tables:
+            for record in table.records:
+                t = record.get_time()
+                result[record.get_field()] = {
+                    "value": record.get_value(),
+                    "time": t.isoformat() if t is not None else None,
+                }
+    except Exception as e:
+        logging.error(f"Error reading latest from bucket '{bucket}': {e}")
+    return result
+
+
 def rename_db(client, org, old_bucket_name, new_bucket_name):
     buckets_api = client.buckets_api()
     query_api = client.query_api()
@@ -52,7 +93,6 @@ def rename_db(client, org, old_bucket_name, new_bucket_name):
         print("Data successfully migrated.")
     else:
         print("No data found to migrate.")
-    
     
     # Delete the old bucket
     print(f"Deleting old bucket: {old_bucket_name}")
