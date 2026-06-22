@@ -71,13 +71,12 @@ def get_layout(theme, cfg):
 
     range_bar = html.Div(
         preset_buttons
-        + [
-            html.Span("From", style={"marginLeft": "12px", "fontSize": "0.85em"}),
-            html.Input(type="datetime-local", id="range-start-input", step="60", style=_INPUT_STYLE),
+        + [html.Span("From", style={"marginLeft": "12px", "fontSize": "0.85em"}),
+            dcc.Input(type="datetime-local", id="range-start-input", step="60", style=_INPUT_STYLE),
             html.Span("to", style={"fontSize": "0.85em"}),
-            html.Input(type="datetime-local", id="range-end-input", step="60", style=_INPUT_STYLE),
+            dcc.Input(type="datetime-local", id="range-end-input", step="60", style=_INPUT_STYLE),
             html.Button("Apply", id="range-apply", n_clicks=0, style=_BTN_STYLE),
-        ],
+           ],
         style=_RANGE_BAR_STYLE,
     )
 
