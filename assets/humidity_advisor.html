@@ -307,7 +307,7 @@ function pullLive() {
       if (d.outdoor) { setSlider('outT', d.outdoor.temp); setSlider('outRH', d.outdoor.rh); }
       update();
       status.textContent = 'Prefilled from sensors at ' + new Date().toLocaleTimeString() +
-        ' \u2014 sliders stay editable.';
+        ' \u2014 slide to edit.';
     })
     .catch(function () {
       status.textContent = 'Could not reach /api/advisor \u2014 using manual values.';

@@ -17,12 +17,16 @@ downsample target all come from ``config/dashboard.json`` ("dashboard.plots").
 """
 
 import logging
+import warnings
 from datetime import datetime, timedelta, timezone
 
 import pytz
 import pandas as pd
 import plotly.graph_objects as go
 from dash import html, dcc, Input, Output, State, ctx, no_update
+from influxdb_client.client.warnings import MissingPivotFunction
+
+warnings.simplefilter("ignore", MissingPivotFunction)
 
 logger = logging.getLogger(__name__)
 
@@ -71,12 +75,13 @@ def get_layout(theme, cfg):
 
     range_bar = html.Div(
         preset_buttons
-        + [html.Span("From", style={"marginLeft": "12px", "fontSize": "0.85em"}),
-            dcc.Input(type="datetime-local", id="range-start-input", step="60", style=_INPUT_STYLE),
+        + [
+            html.Span("From", style={"marginLeft": "12px", "fontSize": "0.85em"}),
+            dcc.Input(type="text", id="range-start-input", placeholder="YYYY-MM-DDTHH:MM", debounce=True, style={**_INPUT_STYLE, "width": "180px"}),
             html.Span("to", style={"fontSize": "0.85em"}),
-            dcc.Input(type="datetime-local", id="range-end-input", step="60", style=_INPUT_STYLE),
+            dcc.Input(type="text", id="range-end-input", placeholder="YYYY-MM-DDTHH:MM", debounce=True, style={**_INPUT_STYLE, "width": "180px"}),
             html.Button("Apply", id="range-apply", n_clicks=0, style=_BTN_STYLE),
-           ],
+        ],
         style=_RANGE_BAR_STYLE,
     )
 
