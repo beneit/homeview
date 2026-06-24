@@ -8,6 +8,7 @@ import sys
 
 from influxdb_client import InfluxDBClient
 from bleak import BleakScanner
+import paho.mqtt.client as mqtt
 
 from app.sensors.dht import DHTSensor
 from app.util.influxdb import get_bucket_from_sensor, write_to_influx
@@ -57,6 +58,11 @@ BLE_NODES = {}  # maps from ids to node
 LAST_RECORDED_TIME = {}  # maps from ids to timestamps
 GRACE_PERIOD_SECONDS = 0.5  # Should be a bit longer than the burst period but smaller than the interval
 
+# Zigbee (via Zigbee2MQTT over MQTT)
+ZIGBEE_NODES = {}  # maps ieee_address -> node name
+MQTT_HOST = DASHBOARD_CONFIG.get("mqtt", {}).get("host", "localhost")
+MQTT_PORT = DASHBOARD_CONFIG.get("mqtt", {}).get("port", 1883)
+
 # BLE Watchdog settings
 BLE_WATCHDOG_TIMEOUT = 300  # 5 minutes - restart scanner if no data received
 BLE_HEARTBEAT_INTERVAL = 30  # Log scanner status every 30 seconds
@@ -96,9 +102,10 @@ async def influx_writer_task(data_queue, influx_client):
             # remove and reformat data as necessary:
             cfg = SENSOR_CONFIG[node]
             expected_measurements = {key.lower() for key in cfg['measurements'].keys()}
-            for field in list(data.keys()):
-                if field.lower() not in expected_measurements:
-                    data.pop(field)
+            if expected_measurements:  # empty dict = accept all fields
+                for field in list(data.keys()):
+                    if field.lower() not in expected_measurements:
+                        data.pop(field)
             # tags = {"sensor_id": node, "location": cfg['name']}
             tags = {}
             
@@ -147,6 +154,48 @@ async def queue_monitor_task(data_queue):
                             f"have issues.")
         elif queue_size > 10:
             logging.info(f"Queue size: {queue_size} (normal backlog)")
+
+
+def on_zigbee_connect(client, userdata, flags, reason_code, properties):
+    if not reason_code.is_failure:
+        for ieee_address in ZIGBEE_NODES:
+            client.subscribe(f"zigbee2mqtt/{ieee_address}")
+        logging.info(f"Zigbee MQTT subscriber connected, subscribed to {len(ZIGBEE_NODES)} device(s)")
+    else:
+        logging.error(f"Zigbee MQTT connection failed: {reason_code}")
+
+
+def on_zigbee_message(client, userdata, msg):
+    try:
+        parts = msg.topic.split("/")
+        if len(parts) != 2:
+            return
+        ieee_address = parts[1]
+        if ieee_address not in ZIGBEE_NODES:
+            return
+        data = json.loads(msg.payload.decode())
+        node = ZIGBEE_NODES[ieee_address]
+        loop = userdata["loop"]
+        data_queue = userdata["data_queue"]
+        asyncio.run_coroutine_threadsafe(data_queue.put((node, data)), loop)
+    except Exception as e:
+        logging.error(f"Error in on_zigbee_message: {e}", exc_info=True)
+
+
+def start_zigbee_subscriber(data_queue, loop):
+    client = mqtt.Client(
+        mqtt.CallbackAPIVersion.VERSION2,
+        userdata={"loop": loop, "data_queue": data_queue}
+    )
+    client.on_connect = on_zigbee_connect
+    client.on_message = on_zigbee_message
+    try:
+        client.connect(MQTT_HOST, MQTT_PORT)
+        client.loop_start()
+        logging.info(f"Zigbee MQTT subscriber started ({MQTT_HOST}:{MQTT_PORT})")
+    except Exception as e:
+        logging.error(f"Failed to start Zigbee MQTT subscriber: {e}")
+    return client
 
 
 def detection_callback(device, advertisement_data, data_queue, loop):
@@ -198,6 +247,7 @@ async def main():
     # Start all PULL node producer tasks and inventory the BLE devices
     polling_tasks = []
     need_ble = False
+    need_zigbee = False
     for node, cfg in SENSOR_CONFIG.items():
         s_type = cfg["type"]
         if s_type in SENSOR_CLASS_MAP:
@@ -210,9 +260,21 @@ async def main():
                 BLE_NODES[ble_id] = node
             else:
                 logging.error(f"No id for sensor type '{s_type}', skipping {node}")
+        elif s_type == 'zigbee':
+            need_zigbee = True
+            zigbee_id = cfg.get('id')
+            if zigbee_id:
+                ZIGBEE_NODES[zigbee_id] = node
+            else:
+                logging.error(f"No id for sensor type 'zigbee', skipping {node}")
         else:
             logging.error(f"No handler for sensor type '{s_type}', skipping {node}")
     
+    # Start Zigbee MQTT subscriber (runs in background thread via paho loop_start)
+    if need_zigbee:
+        loop = asyncio.get_event_loop()
+        zigbee_mqtt_client = start_zigbee_subscriber(data_queue, loop)
+
     # Start the single BLE SCANNER producer task using a context manager
     if need_ble:
         logging.info("Starting BLE scanner and polling tasks...")

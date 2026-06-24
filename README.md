@@ -26,3 +26,10 @@ Run the bootstrap script and start the data collection, dashboard and updating s
 ## Use main.py
 `python main.py`  
 Prints main.py usage pattern to console. Serves as entry point to manipulate services and data management by hand.  
+
+## recorder.py
+Records sensors and stores data in influxDB. Sensors are defined in config/sensors.json
+
+## webservice.py
+Services functionalities such as data visualization and machine learning use cases. Some functions and variables are
+defined in config/dashboard.json
