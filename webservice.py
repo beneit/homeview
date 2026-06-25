@@ -9,7 +9,7 @@ from flask import jsonify
 from influxdb_client import InfluxDBClient
 from influxdb_client.client.write_api import SYNCHRONOUS
 
-from app.tabs import dashboard, models, system
+from app.tabs import dashboard, models, system, sensors
 from app.util.influxdb import get_bucket_from_sensor, get_latest_reading
 
 
@@ -163,6 +163,8 @@ dash_app.layout = html.Div(
                     [
                         html.Div("Dashboard", id="nav-dashboard", n_clicks=0,
                                  style={"padding": "10px", "cursor": "pointer"}),
+                        html.Div("Sensors", id="nav-sensors", n_clicks=0,
+                                 style={"padding": "10px", "cursor": "pointer"}),
                         html.Div("Models", id="nav-models", n_clicks=0,
                                  style={"padding": "10px", "cursor": "pointer"}),
                         html.Div("System", id="nav-system", n_clicks=0,
@@ -189,13 +191,15 @@ dash_app.layout = html.Div(
 @dash_app.callback(
     Output("main-content", "children"),
     Output("nav-dashboard", "style"),
+    Output("nav-sensors", "style"),
     Output("nav-models", "style"),
     Output("nav-system", "style"),
     Input("nav-dashboard", "n_clicks"),
+    Input("nav-sensors", "n_clicks"),
     Input("nav-models", "n_clicks"),
     Input("nav-system", "n_clicks"),
 )
-def switch_tab(dash_click, model_click, system_click):
+def switch_tab(dash_click, sensors_click, model_click, system_click):
     ctx = dash.callback_context
     if not ctx.triggered:
         section = "nav-dashboard"
@@ -206,21 +210,27 @@ def switch_tab(dash_click, model_click, system_click):
     active_style = base_style | {"backgroundColor": "#333333" if DARK_MODE else "#dddddd"}
 
     # Select layout based on clicked button
-    if section == "nav-models":
+    if section == "nav-sensors":
+        main_content = sensors.get_layout()
+        styles = (base_style, active_style, base_style, base_style)
+    elif section == "nav-models":
         main_content = models.get_layout()
-        styles = (base_style, active_style, base_style)
+        styles = (base_style, base_style, active_style, base_style)
     elif section == "nav-system":
         main_content = system.get_layout()
-        styles = (base_style, base_style, active_style)
+        styles = (base_style, base_style, base_style, active_style)
     else:  # default to dashboard
         main_content = build_dashboard_tab(THEME)
-        styles = (active_style, base_style, base_style)
+        styles = (active_style, base_style, base_style, base_style)
 
     return (main_content,) + styles
 
 
 # Register callbacks that belong specifically to the dashboard tab
 dashboard.register_dashboard_callbacks(dash_app, client, SENSOR_CONFIG, INFLUX_ORG, THEME, PLOTS_CFG)
+
+# Register callbacks for the sensors tab
+sensors.register_sensors_callbacks(dash_app, client, SENSOR_CONFIG, INFLUX_ORG, TIMEZONE)
 
 
 # ---------- MAIN ----------
