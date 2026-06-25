@@ -197,7 +197,7 @@ def register_sensors_callbacks(app, client, sensor_config, influx_org, timezone_
                 if isinstance(value, float):
                     display_val = f"{value:.2f}"
                 elif isinstance(value, bool):
-                    display_val = "open" if value else "closed"
+                    display_val = "closed" if value else "open"
                 else:
                     display_val = str(value)
                 value_str = f"{display_val} {unit}" if unit not in ("bool", "count", "lqi", "12BitADC") else display_val
