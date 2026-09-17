@@ -8,12 +8,12 @@ import sys
 
 from influxdb_client import InfluxDBClient
 from bleak import BleakScanner
-import paho.mqtt.client as mqtt
 
 from app.sensors.dht import DHTSensor
 from app.util.influxdb import get_bucket_from_sensor, write_to_influx
 from app.sensors.nrf import decode_ble_data
 from app.util.physics import calculate_dew_point, calculate_absolute_humidity
+from app.util.zigbee import ZigbeeClient, build_set_payload, spec_targets, as_spec_list
 
 
 # ---------- LOGGING ----------
@@ -41,8 +41,8 @@ logger.addHandler(file_handler)
 # ---------- CONFIG LOADING ----------
 with open("config/dashboard.json") as f:
     DASHBOARD_CONFIG = json.load(f)
-with open("config/sensors.json") as f:
-    SENSOR_CONFIG = json.load(f)
+with open("config/devices.json") as f:
+    DEVICE_CONFIG = {k: v for k, v in json.load(f).items() if v.get("enabled", True)}
 
 INFLUX_URL = DASHBOARD_CONFIG["influx"]["url"]
 INFLUX_TOKEN = DASHBOARD_CONFIG["influx"]["token"]
@@ -50,7 +50,7 @@ INFLUX_ORG = DASHBOARD_CONFIG["influx"]["org"]
 INFLUX_BUCKET_PREFIX = DASHBOARD_CONFIG["influx"]["bucket"]
 
 
-# ---------- SENSOR HANDLER MAPPING ----------
+# ---------- DEVICE HANDLER MAPPING ----------
 # For Pullers
 SENSOR_CLASS_MAP = {"DHT11": DHTSensor}
 # For BLE devices
@@ -59,9 +59,39 @@ LAST_RECORDED_TIME = {}  # maps from ids to timestamps
 GRACE_PERIOD_SECONDS = 0.5  # Should be a bit longer than the burst period but smaller than the interval
 
 # Zigbee (via Zigbee2MQTT over MQTT)
-ZIGBEE_NODES = {}  # maps ieee_address -> node name
 MQTT_HOST = DASHBOARD_CONFIG.get("mqtt", {}).get("host", "localhost")
 MQTT_PORT = DASHBOARD_CONFIG.get("mqtt", {}).get("port", 1883)
+MQTT_BASE_TOPIC = DASHBOARD_CONFIG.get("mqtt", {}).get("base_topic", "zigbee2mqtt")
+
+
+# Fields the smart plugs report as a whole number when idle ("power": 0) and as a
+# fraction under load ("power": 41.2), InfluxDB fixes a field's type on the first
+# write and then drops every point that disagrees, so the first idle message would
+# prevent us from recording the non-zero values.
+#
+# This is a device quirk, so it is written out as an explicit list rather than
+# inferred from units: nothing else in the config can accidentally acquire this
+# behaviour, and an unrelated field cannot silently change type. If a future
+# actuator shows the same habit, add its field names here.
+ACTUATOR_FLOAT_FIELDS = {
+    "current",
+    "energy",
+    "energy_month",
+    "energy_today",
+    "energy_yesterday",
+    "power",
+    "voltage",
+}
+
+# Remote-control rule engine.
+# Zigbee scene remotes of the Tuya TS0044 family do not bind directly to other
+# devices -- every button press is reported to the coordinator and nothing else
+# happens. So the Pi has to translate the press into a command, which is what
+# these two guards and dispatch_remote_action() below do.
+ACTION_DEBOUNCE_SECONDS = 0.5   # ignore an identical repeat of the same action
+STARTUP_IGNORE_SECONDS = 3.0    # ignore actions right after connect (retained replays)
+LAST_ACTION = {}                # node -> (action, timestamp)
+_START_TIME = time.time()
 
 # BLE Watchdog settings
 BLE_WATCHDOG_TIMEOUT = 300  # 5 minutes - restart scanner if no data received
@@ -100,7 +130,7 @@ async def influx_writer_task(data_queue, influx_client):
         node, data = await data_queue.get()
         try:
             # remove and reformat data as necessary:
-            cfg = SENSOR_CONFIG[node]
+            cfg = DEVICE_CONFIG[node]
             expected_measurements = {key.lower() for key in cfg['measurements'].keys()}
             if expected_measurements:  # empty dict = accept all fields
                 for field in list(data.keys()):
@@ -116,6 +146,19 @@ async def influx_writer_task(data_queue, influx_client):
                 if temp is not None and humidity is not None:
                     data['DewPoint'] = calculate_dew_point(temp, humidity)
                     data['AbsoluteHumidity'] = calculate_absolute_humidity(temp, humidity)
+            
+            # Switch state arrives as the string "ON"/"OFF", which is fine to store but
+            # useless to plot or integrate. Store a numeric twin alongside it so that
+            # "how long was this plug on" is a normal InfluxDB query.
+            if isinstance(data.get('state'), str):
+                data['state_on'] = 1.0 if data['state'].upper() == "ON" else 0.0
+            
+            # Remotes publish an empty action on their non-event messages; don't store those.
+            if data.get('action') in ("", None):
+                data.pop('action', None)
+            
+            if not data:
+                continue
             
             # Write to client
             write_start = time.time()
@@ -156,46 +199,113 @@ async def queue_monitor_task(data_queue):
             logging.info(f"Queue size: {queue_size} (normal backlog)")
 
 
-def on_zigbee_connect(client, userdata, flags, reason_code, properties):
-    if not reason_code.is_failure:
-        for ieee_address in ZIGBEE_NODES:
-            client.subscribe(f"zigbee2mqtt/{ieee_address}")
-        logging.info(f"Zigbee MQTT subscriber connected, subscribed to {len(ZIGBEE_NODES)} device(s)")
-    else:
-        logging.error(f"Zigbee MQTT connection failed: {reason_code}")
+# ---------- REMOTE CONTROL RULE ENGINE ----------
+def dispatch_remote_action(zigbee_client, node, action):
+    """
+    Run the commands a remote's button press is mapped to.
+
+    The mapping lives on the remote's own entry in devices.json under "actions"::
+
+        "actions": {
+            "1_single": [{"target": "plug_1", "command": "toggle"}],
+            "4_hold":   [{"targets": ["plug_1", "plug_2"], "command": "off"}]
+        }
+
+    A single action may list several command specs, and a spec may address
+    several targets, so one button can drive any number of actuators.
+    """
+    cfg = DEVICE_CONFIG.get(node, {})
+    specs = as_spec_list(cfg.get("actions", {}).get(action))
+    if not specs:
+        logging.info(f"Remote '{node}': action '{action}' is not mapped to anything")
+        return
+
+    for spec in specs:
+        payload = build_set_payload(spec)
+        if payload is None:
+            logging.error(f"Remote '{node}', action '{action}': cannot understand command spec {spec}")
+            continue
+        for target in spec_targets(spec):
+            target_cfg = DEVICE_CONFIG.get(target)
+            if target_cfg is None:
+                logging.error(f"Remote '{node}', action '{action}': unknown target '{target}'")
+                continue
+            if target_cfg.get("type") != "zigbee":
+                logging.error(f"Remote '{node}', action '{action}': target '{target}' is not a zigbee device")
+                continue
+            zigbee_client.publish_set(node=target, payload=payload)
 
 
-def on_zigbee_message(client, userdata, msg):
+def normalise_zigbee_payload(cfg, data):
+    """
+    Make one Zigbee2MQTT payload safe to store, before it enters the queue.
+
+    The writer task is generic and trusts what it is handed, so the producer is
+    responsible for the quirks of its own transport. Two of those:
+
+      * the energy-metering fields flip between int and float (see
+        ACTUATOR_FLOAT_FIELDS) -- pin them to float so a bucket's field type
+        cannot depend on whether the plug happened to be idle at the time
+      * Zigbee2MQTT sends some attributes as nested objects (the plugs report
+        "update" and "overload_protection" that way). InfluxDB stores scalars
+        only. The measurements whitelist normally removes them; this also covers
+        a device configured with "measurements": {} to record everything.
+
+    Returns a new dict; the caller's payload is left alone.
+    """
+    payload = dict(data)
+
+    if cfg.get("role") == "actuator":
+        for field in ACTUATOR_FLOAT_FIELDS:
+            value = payload.get(field)
+            if isinstance(value, int) and not isinstance(value, bool):
+                payload[field] = float(value)
+
+    for field, value in list(payload.items()):
+        if not isinstance(value, (int, float, bool, str)):
+            payload.pop(field)
+
+    return payload
+
+
+def handle_zigbee_state(zigbee_client, node, data, data_queue, loop):
+    """
+    Called for every Zigbee2MQTT device message (on the MQTT network thread).
+
+    Two jobs: hand a storage-safe payload to the InfluxDB writer, and -- if this
+    device is a remote and the payload carries an action -- run the mapped
+    commands.
+    """
+    cfg = DEVICE_CONFIG.get(node, {})
     try:
-        parts = msg.topic.split("/")
-        if len(parts) != 2:
-            return
-        ieee_address = parts[1]
-        if ieee_address not in ZIGBEE_NODES:
-            return
-        data = json.loads(msg.payload.decode())
-        node = ZIGBEE_NODES[ieee_address]
-        loop = userdata["loop"]
-        data_queue = userdata["data_queue"]
-        asyncio.run_coroutine_threadsafe(data_queue.put((node, data)), loop)
+        payload = normalise_zigbee_payload(cfg, data)
+        asyncio.run_coroutine_threadsafe(data_queue.put((node, payload)), loop)
     except Exception as e:
-        logging.error(f"Error in on_zigbee_message: {e}", exc_info=True)
+        logging.error(f"Could not queue data from {node}: {e}")
+
+    if cfg.get("role") != "remote":
+        return
+
+    action = data.get("action")
+    if not action:
+        return
+
+    now = time.time()
+    if now - _START_TIME < STARTUP_IGNORE_SECONDS:
+        logging.info(f"Remote '{node}': ignoring action '{action}' received during startup")
+        return
+    last_action, last_time = LAST_ACTION.get(node, (None, 0.0))
+    if action == last_action and (now - last_time) < ACTION_DEBOUNCE_SECONDS:
+        logging.debug(f"Remote '{node}': debounced repeat of '{action}'")
+        return
+    LAST_ACTION[node] = (action, now)
+
+    logging.info(f"Remote '{node}': action '{action}'")
+    dispatch_remote_action(zigbee_client, node, action)
 
 
-def start_zigbee_subscriber(data_queue, loop):
-    client = mqtt.Client(
-        mqtt.CallbackAPIVersion.VERSION2,
-        userdata={"loop": loop, "data_queue": data_queue}
-    )
-    client.on_connect = on_zigbee_connect
-    client.on_message = on_zigbee_message
-    try:
-        client.connect(MQTT_HOST, MQTT_PORT)
-        client.loop_start()
-        logging.info(f"Zigbee MQTT subscriber started ({MQTT_HOST}:{MQTT_PORT})")
-    except Exception as e:
-        logging.error(f"Failed to start Zigbee MQTT subscriber: {e}")
-    return client
+def handle_zigbee_availability(node, online):
+    logging.info(f"Zigbee device '{node}' is {'online' if online else 'OFFLINE'}")
 
 
 def detection_callback(device, advertisement_data, data_queue, loop):
@@ -220,18 +330,19 @@ def detection_callback(device, advertisement_data, data_queue, loop):
 
 
 async def main():
+    global _START_TIME
     client = InfluxDBClient(url=INFLUX_URL, token=INFLUX_TOKEN, org=INFLUX_ORG)
     # Check if bucket exists; if not, create it
     buckets_api = client.buckets_api()
     existing_buckets = [b.name for b in buckets_api.find_buckets().buckets]
     
-    # ---------- SENSOR INITIALIZATION ----------
-    for node, cfg in SENSOR_CONFIG.items():
-        s_type = cfg["type"]
-        cls = SENSOR_CLASS_MAP.get(s_type)
+    # ---------- DEVICE INITIALIZATION ----------
+    for node, cfg in DEVICE_CONFIG.items():
+        d_type = cfg["type"]
+        cls = SENSOR_CLASS_MAP.get(d_type)
         if cls:
             cfg['instance'] = cls()
-        # Ensure a bucket exists for each sensor
+        # Ensure a bucket exists for each device
         bucket_name = get_bucket_from_sensor(INFLUX_BUCKET_PREFIX, node)
         if bucket_name not in existing_buckets:
             logging.info(f"Creating bucket '{bucket_name}'...")
@@ -239,46 +350,57 @@ async def main():
         cfg['bucket'] = bucket_name
     
     data_queue = asyncio.Queue()
+    loop = asyncio.get_running_loop()
     # Start the central writer consumer task
     writer_task = asyncio.create_task(influx_writer_task(data_queue, client))
     # Start the queue monitoring task
     monitor_task = asyncio.create_task(queue_monitor_task(data_queue))
     
-    # Start all PULL node producer tasks and inventory the BLE devices
+    # Start all PULL node producer tasks and inventory the BLE / Zigbee devices
     polling_tasks = []
     need_ble = False
-    need_zigbee = False
-    for node, cfg in SENSOR_CONFIG.items():
-        s_type = cfg["type"]
-        if s_type in SENSOR_CLASS_MAP:
+    zigbee_client = ZigbeeClient(
+        host=MQTT_HOST,
+        port=MQTT_PORT,
+        base_topic=MQTT_BASE_TOPIC,
+        client_id=f"homeview-recorder-{os.getpid()}",
+        on_availability=handle_zigbee_availability,
+    )
+    zigbee_client.on_state = lambda node, data: handle_zigbee_state(
+        zigbee_client, node, data, data_queue, loop
+    )
+
+    for node, cfg in DEVICE_CONFIG.items():
+        d_type = cfg["type"]
+        if d_type in SENSOR_CLASS_MAP:
             task = asyncio.create_task(poll_server_node_task(node, cfg, data_queue))
             polling_tasks.append(task)
-        elif s_type == 'BLE':
+        elif d_type == 'BLE':
             need_ble = True
             ble_id = cfg.get('id')
             if ble_id:
                 BLE_NODES[ble_id] = node
             else:
-                logging.error(f"No id for sensor type '{s_type}', skipping {node}")
-        elif s_type == 'zigbee':
-            need_zigbee = True
+                logging.error(f"No id for device type '{d_type}', skipping {node}")
+        elif d_type == 'zigbee':
             zigbee_id = cfg.get('id')
-            if zigbee_id:
-                ZIGBEE_NODES[zigbee_id] = node
+            if zigbee_id and not str(zigbee_id).startswith("REPLACE_WITH"):
+                # Only mains-powered devices are asked to republish their state on
+                # connect. A sleeping battery device has no 'state' attribute and
+                # would just time out noisily in the Zigbee2MQTT log.
+                zigbee_client.register(node, zigbee_id, prime=cfg.get("role") == "actuator")
             else:
-                logging.error(f"No id for sensor type 'zigbee', skipping {node}")
+                logging.error(f"No usable id for zigbee device, skipping {node}")
         else:
-            logging.error(f"No handler for sensor type '{s_type}', skipping {node}")
+            logging.error(f"No handler for device type '{d_type}', skipping {node}")
     
-    # Start Zigbee MQTT subscriber (runs in background thread via paho loop_start)
-    if need_zigbee:
-        loop = asyncio.get_event_loop()
-        zigbee_mqtt_client = start_zigbee_subscriber(data_queue, loop)
+    # Start Zigbee MQTT subscriber (runs in a background thread via paho loop_start)
+    _START_TIME = time.time()
+    zigbee_client.start()
 
     # Start the single BLE SCANNER producer task using a context manager
     if need_ble:
         logging.info("Starting BLE scanner and polling tasks...")
-        loop = asyncio.get_event_loop()
         scanner = BleakScanner(detection_callback=lambda d, ad: detection_callback(d, ad, data_queue, loop))
         # RETRY LOOP: Allow time for the OS to release the adapter
         # FORCED CLEANUP:

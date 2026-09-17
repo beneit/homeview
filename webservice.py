@@ -1,3 +1,4 @@
+import atexit
 import json
 import logging
 import os
@@ -9,8 +10,9 @@ from flask import jsonify
 from influxdb_client import InfluxDBClient
 from influxdb_client.client.write_api import SYNCHRONOUS
 
-from app.tabs import dashboard, models, system, sensors
+from app.tabs import dashboard, models, system, sensors, actuators
 from app.util.influxdb import get_bucket_from_sensor, get_latest_reading
+from app.util.zigbee import ZigbeeClient
 
 
 LOG_LEVEL = os.environ.get('LOG_LEVEL', 'INFO').upper()
@@ -23,8 +25,16 @@ logging.basicConfig(
 # ---------- CONFIG LOADING ----------
 with open("config/dashboard.json") as f:
     DASHBOARD_CONFIG = json.load(f)
-with open("config/sensors.json") as f:
-    SENSOR_CONFIG = json.load(f)
+with open("config/devices.json") as f:
+    DEVICE_CONFIG = {k: v for k, v in json.load(f).items() if v.get("enabled", True)}
+
+# Devices are split by role, not by transport:
+#   sensor   -> recorded and plotted (Dashboard / Sensors tabs)
+#   actuator -> switchable (Actuators tab)
+#   remote   -> sends button presses; recorder.py turns them into commands
+SENSOR_CONFIG = {k: v for k, v in DEVICE_CONFIG.items() if v.get("role", "sensor") == "sensor"}
+CONTROL_CONFIG = {k: v for k, v in DEVICE_CONFIG.items()
+                  if v.get("role") in ("actuator", "remote") and v.get("type") == "zigbee"}
 
 INFLUX_URL = DASHBOARD_CONFIG["influx"]["url"]
 INFLUX_TOKEN = DASHBOARD_CONFIG["influx"]["token"]
@@ -33,6 +43,10 @@ INFLUX_BUCKET_PREFIX = DASHBOARD_CONFIG["influx"]["bucket"]
 
 HOST = DASHBOARD_CONFIG["server"]["host"]
 PORT = DASHBOARD_CONFIG["server"]["port"]
+
+MQTT_HOST = DASHBOARD_CONFIG.get("mqtt", {}).get("host", "localhost")
+MQTT_PORT = DASHBOARD_CONFIG.get("mqtt", {}).get("port", 1883)
+MQTT_BASE_TOPIC = DASHBOARD_CONFIG.get("mqtt", {}).get("base_topic", "zigbee2mqtt")
 
 TIMEZONE = DASHBOARD_CONFIG.get("timezone", "Europe/Berlin")
 DASH_CFG = DASHBOARD_CONFIG["dashboard"]
@@ -49,13 +63,41 @@ existing_buckets = [b.name for b in buckets_api.find_buckets().buckets]
 write_api = client.write_api(write_options=SYNCHRONOUS)
 
 
-# ---------- SENSOR INITIALIZATION ----------
-for node, cfg in SENSOR_CONFIG.items():
-    # Ensure a bucket exists for each sensor
+# ---------- DEVICE INITIALIZATION ----------
+for node, cfg in DEVICE_CONFIG.items():
+    # Ensure a bucket exists for each device. recorder.py creates them, so a
+    # missing bucket usually just means the recorder has not seen this device yet.
     bucket_name = get_bucket_from_sensor(INFLUX_BUCKET_PREFIX, node)
     if bucket_name not in existing_buckets:
-        logging.error(f"Couldn't find bucket: '{bucket_name}' for sensor: '{node}' with name: '{cfg['name']}'")
+        logging.warning(f"No bucket '{bucket_name}' yet for device '{node}' ('{cfg['name']}'). "
+                        f"It is created by recorder.py on first data.")
     cfg['bucket'] = bucket_name
+
+
+# ---------- ZIGBEE CONTROL ----------
+# The webservice keeps its own Zigbee2MQTT connection, separate from the
+# recorder's. It is used for two things: sending commands, and holding the last
+# known state of every controllable device so the Actuators tab can render
+# instantly without querying InfluxDB.
+#
+# Because Zigbee2MQTT republishes a device's full state on every change, this
+# cache is correct regardless of who caused the change -- this app, the Zigbee
+# remote, or the physical button on the plug.
+zigbee_client = ZigbeeClient(
+    host=MQTT_HOST,
+    port=MQTT_PORT,
+    base_topic=MQTT_BASE_TOPIC,
+    client_id=f"homeview-webservice-{os.getpid()}",
+)
+for node, cfg in CONTROL_CONFIG.items():
+    zigbee_id = cfg.get("id")
+    if zigbee_id and not str(zigbee_id).startswith("REPLACE_WITH"):
+        zigbee_client.register(node, zigbee_id, prime=cfg.get("role") == "actuator")
+    else:
+        logging.warning(f"Device '{node}' has no usable zigbee id; it will not be controllable")
+zigbee_client.start()
+atexit.register(zigbee_client.stop)
+
 
 # ---------- DASH APP ----------
 dash_app = dash.Dash(__name__, suppress_callback_exceptions=True)
@@ -123,6 +165,23 @@ def api_advisor():
     return jsonify({"indoor": pair(indoor), "outdoor": pair(outdoor)})
 
 
+@dash_app.server.route("/api/actuators")
+def api_actuators():
+    """Live actuator state, for scripts or future standalone HTML widgets."""
+    out = []
+    for node, cfg in CONTROL_CONFIG.items():
+        snap = zigbee_client.snapshot(node)
+        out.append({
+            "node": node,
+            "name": cfg.get("name", node),
+            "role": cfg.get("role"),
+            "online": snap["online"],
+            "last_seen": snap["last_seen"],
+            "state": snap["state"],
+        })
+    return jsonify({"connected": zigbee_client.connected, "devices": out})
+
+
 # ---------- DASHBOARD TAB LAYOUT (config-driven section order) ----------
 def build_dashboard_tab(theme):
     components = DASH_CFG.get("components", {})
@@ -165,6 +224,8 @@ dash_app.layout = html.Div(
                                  style={"padding": "10px", "cursor": "pointer"}),
                         html.Div("Sensors", id="nav-sensors", n_clicks=0,
                                  style={"padding": "10px", "cursor": "pointer"}),
+                        html.Div("Actuators", id="nav-actuators", n_clicks=0,
+                                 style={"padding": "10px", "cursor": "pointer"}),
                         html.Div("Models", id="nav-models", n_clicks=0,
                                  style={"padding": "10px", "cursor": "pointer"}),
                         html.Div("System", id="nav-system", n_clicks=0,
@@ -192,14 +253,16 @@ dash_app.layout = html.Div(
     Output("main-content", "children"),
     Output("nav-dashboard", "style"),
     Output("nav-sensors", "style"),
+    Output("nav-actuators", "style"),
     Output("nav-models", "style"),
     Output("nav-system", "style"),
     Input("nav-dashboard", "n_clicks"),
     Input("nav-sensors", "n_clicks"),
+    Input("nav-actuators", "n_clicks"),
     Input("nav-models", "n_clicks"),
     Input("nav-system", "n_clicks"),
 )
-def switch_tab(dash_click, sensors_click, model_click, system_click):
+def switch_tab(dash_click, sensors_click, actuators_click, model_click, system_click):
     ctx = dash.callback_context
     if not ctx.triggered:
         section = "nav-dashboard"
@@ -212,16 +275,19 @@ def switch_tab(dash_click, sensors_click, model_click, system_click):
     # Select layout based on clicked button
     if section == "nav-sensors":
         main_content = sensors.get_layout()
-        styles = (base_style, active_style, base_style, base_style)
+        styles = (base_style, active_style, base_style, base_style, base_style)
+    elif section == "nav-actuators":
+        main_content = actuators.get_layout(DEVICE_CONFIG)
+        styles = (base_style, base_style, active_style, base_style, base_style)
     elif section == "nav-models":
         main_content = models.get_layout()
-        styles = (base_style, base_style, active_style, base_style)
+        styles = (base_style, base_style, base_style, active_style, base_style)
     elif section == "nav-system":
         main_content = system.get_layout()
-        styles = (base_style, base_style, base_style, active_style)
+        styles = (base_style, base_style, base_style, base_style, active_style)
     else:  # default to dashboard
         main_content = build_dashboard_tab(THEME)
-        styles = (active_style, base_style, base_style, base_style)
+        styles = (active_style, base_style, base_style, base_style, base_style)
 
     return (main_content,) + styles
 
@@ -232,7 +298,10 @@ dashboard.register_dashboard_callbacks(dash_app, client, SENSOR_CONFIG, INFLUX_O
 # Register callbacks for the sensors tab
 sensors.register_sensors_callbacks(dash_app, client, SENSOR_CONFIG, INFLUX_ORG, TIMEZONE)
 
+# Register callbacks for the actuators tab
+actuators.register_actuators_callbacks(dash_app, zigbee_client, DEVICE_CONFIG, TIMEZONE)
+
 
 # ---------- MAIN ----------
 if __name__ == "__main__":
-    dash_app.run(host=HOST, port=PORT, debug=True)
+    dash_app.run(host=HOST, port=PORT, debug=False)

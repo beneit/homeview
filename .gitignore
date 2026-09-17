@@ -1,2 +1,4 @@
-config/sensors.json
+config/devices.json
 config/dashboard.json
+__pycache__/
+*.pyc

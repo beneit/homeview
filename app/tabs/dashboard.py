@@ -136,7 +136,8 @@ def register_dashboard_callbacks(app, client, sensors, org, theme, cfg):
     Args:
         app: the Dash app.
         client: InfluxDBClient.
-        sensors (dict): SENSOR_CONFIG; each value needs 'name', 'bucket', 'read_interval_sec'.
+        sensors (dict): the sensor-role subset of DEVICE_CONFIG; each value needs
+                        'name', 'bucket', 'read_interval_sec'.
         org (str): InfluxDB org.
         theme (str): plotly template.
         cfg (dict): the "plots" sub-config.

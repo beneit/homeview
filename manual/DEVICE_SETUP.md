@@ -1,0 +1,628 @@
+# Device Setup
+
+How to physically install a device, pair it with the Pi, and register it in
+`config/devices.json`.
+
+
+---
+
+## 1. How the pieces fit together
+
+Understanding the data flow makes the config reference below obvious, and
+explains why the app always shows the true state of a plug even when you never
+touched the app.
+
+```
+                          ┌───────────────────────────┐
+  Zigbee radio mesh       │  Raspberry Pi             │
+                          │                           │
+  ┌──────────┐            │  ┌─────────────────────┐  │
+  │ plug     │◄──────────►│  │ Zigbee2MQTT         │  │
+  │ remote   │  Zigbee    │  │ (USB coordinator)   │  │
+  │ contact  │            │  └──────────┬──────────┘  │
+  └──────────┘            │             │ MQTT        │
+                          │        ┌────┴─────┐       │
+                          │        │ mosquitto│       │
+                          │        └────┬─────┘       │
+                          │     ┌───────┴────────┐    │
+                          │     │                │    │
+                          │  recorder.py    webservice.py
+                          │     │                │    │
+                          │  InfluxDB      Actuators tab
+                          └───────────────────────────┘
+```
+
+**State flows up.** Zigbee2MQTT publishes a device's *complete* state to
+`zigbee2mqtt/<id>` every time anything changes — whether the change came from
+the app, from the Zigbee remote, or from someone pressing the physical button
+on the plug. Both `recorder.py` and `webservice.py` subscribe, so both always
+see the truth. This is why the Actuators tab is correct without polling the
+device and without knowing who caused the change.
+
+**Commands flow down.** Anything that wants to switch a plug publishes to
+`zigbee2mqtt/<id>/set`. The plug executes it and then publishes its new state
+back up the path above, which closes the loop.
+
+**Button presses are not commands.** A Tuya-family scene remote does not talk
+to the plugs directly — it only reports `{"action": "2_double"}` to the
+coordinator. `recorder.py` reads that action, looks it up in the remote's
+`actions` block in `devices.json`, and publishes the corresponding `set`
+commands. That indirection is what lets one button drive several plugs.
+
+Consequence worth remembering: **the remote only works while `recorder.py` is
+running.** If the recorder is stopped, the buttons do nothing.
+
+---
+
+## 1b. Upgrading an existing install
+
+`config/*.json` is deliberately not in the repo — you keep the authoritative
+copies on your workstation and copy them to the Pi. So `git pull` will not
+deliver the renamed `devices.json`, and the recorder will exit with
+`FileNotFoundError` until you put one there.
+
+Edit your local `sensors.json` into a `devices.json` as follows, then copy it
+to `config/devices.json` on the Pi:
+
+1. add `"role": "sensor"` to every existing entry — nothing else about them changes
+2. add one entry per smart plug (`"role": "actuator"`, section 4)
+3. add one entry for the remote (`"role": "remote"`, sections 4 and 5)
+
+```bash
+sudo systemctl stop sensor-recorder sensor-dashboard
+cd /path/to/homeview && git pull
+pip install -r requirements.txt          # paho-mqtt is now declared
+# copy your new config/devices.json into place, then:
+sudo systemctl restart sensor-recorder sensor-dashboard
+```
+
+`config/sensors.json` on the Pi is ignored from here on and can be deleted once
+the new config works.
+
+---
+
+## 2. Prerequisites (one time)
+
+### Zigbee2MQTT as a systemd service
+
+```bash
+sudo nano /etc/systemd/system/zigbee2mqtt.service
+```
+
+Paste:
+
+```ini
+[Unit]
+Description=Zigbee2MQTT
+After=network.target mosquitto.service
+Requires=mosquitto.service
+
+[Service]
+Type=simple
+User=pi
+WorkingDirectory=/opt/zigbee2mqtt
+ExecStart=/usr/bin/node index.js
+Restart=on-failure
+RestartSec=10
+
+[Install]
+WantedBy=multi-user.target
+```
+
+Replace `User=pi` with your actual username (`whoami`).
+Then enable and start it:
+
+```bash
+sudo systemctl daemon-reload
+sudo systemctl enable --now zigbee2mqtt
+sudo systemctl status zigbee2mqtt
+```
+
+Verify it's running:
+
+```bash
+sudo systemctl status zigbee2mqtt
+```
+
+### Enable availability reporting
+
+The Actuators tab greys out a device it believes is offline. That
+online/offline signal comes from Zigbee2MQTT's *availability* feature, which is
+off by default. Enable it in `/opt/zigbee2mqtt/data/configuration.yaml`:
+
+```yaml
+availability:
+    enabled: true
+```
+
+Then `sudo systemctl restart zigbee2mqtt`. The block is top-level — same
+indentation level as `mqtt:` and `serial:` — and its position in the file does
+not matter.
+
+Confirm it took effect:
+
+```bash
+mosquitto_sub -t 'zigbee2mqtt/+/availability' -v
+```
+
+Within a minute or two you should see one retained line per device.
+
+Z2M now publishes `zigbee2mqtt/<id>/availability` with `{"state":"online"}` or
+`{"state":"offline"}`. Mains-powered devices (the plugs) are pinged every 10
+minutes; battery devices (contacts, the remote) are only expected to check in
+every 25 hours, so do not read a battery device's "online" as real-time.
+
+If you leave availability disabled, the tab falls back to "have we heard
+anything in the last 15 minutes", which is a much blunter instrument.
+
+### Keep friendly names equal to IEEE addresses
+
+homeview addresses devices by the `id` field in `devices.json`, and uses it
+verbatim as the MQTT topic segment. Zigbee2MQTT's *friendly name* defaults to
+the device's IEEE address, which is why `id` is an IEEE address everywhere in
+the current config.
+
+If you rename a device in the Z2M frontend, its topic changes and homeview will
+go deaf on it. Either don't rename, or set `id` to the new friendly name. Pick
+one convention and stay with it.
+
+---
+
+## 3. Pairing a device
+
+The procedure is the same for all Zigbee devices; only step 2 differs per
+device. When you issue the `permit_join` command, Zigbee2MQTT opens a timed window (up to 254 seconds)
+during which any Zigbee device that broadcasts a join request is accepted. Z2M interviews the
+device (queries its type and capabilities) and permanently saves it by its IEEE address to
+`/opt/zigbee2mqtt/data/devices.yaml`. On every restart, Z2M reloads that file and the device
+reconnects automatically — no re-pairing needed.
+
+### 1. Open the join window
+
+```bash
+mosquitto_pub -t zigbee2mqtt/bridge/request/permit_join -m '{"time": 254}'
+```
+
+> **Check for a leftover `permit_join: true` in `configuration.yaml`.** Z2M 2.0
+> removed that setting and capped joining at 254 seconds; on 1.x it left the
+> network permanently open to any joining device. Either way it should not be
+> there — delete the line.
+
+Z2M logs `Zigbee: allowing new devices to join.`
+
+Watch the log in a second terminal so you catch the IEEE address:
+
+```bash
+journalctl -u zigbee2mqtt -f
+```
+
+### 2. Put the device into pairing mode
+
+**SONOFF S60ZBTPF smart plug**
+
+- Plug it into a socket.
+- Press and hold the single button for **5 seconds**.
+- The blue network LED starts **flashing slowly** — it now stays in pairing
+  mode for 180 seconds.
+- The same 5-second hold is also the factory reset, so if a plug was previously
+  paired to an eWeLink gateway, this clears it.
+
+LED reference: blue steady = connected; blue slow flash = pairing; blue fast
+flash = connection trouble; blue flashing continuously and fast = overload
+protection tripped; red = mains power present.
+
+**Tuya ZS-SR4 12-scene 4-channel remote**
+
+- Insert the batteries. **Use fresh, good-quality cells.** This
+  device family is notorious for failing to complete the pairing interview on
+  weak or cheap batteries — it is the single most common cause of "it won't
+  pair".
+- Press and hold **button 1** (bottom-left) for **5–10 seconds** until the
+  indicator LED lights up. Some units of this family use a reset pinhole on the
+  back instead; check the leaflet if the button hold does nothing.
+- Keep the remote within a couple of metres of the Pi during the interview.
+
+**Aqara door/window sensor (MCCGQ11LM)**
+
+- Hold the small reset button for ~5 seconds until the LED blinks 3 times
+  rapidly.
+
+### 3. Wait for the interview
+
+```
+Device '0xXXXXXXXXXXXXXXXX' joined
+Successfully interviewed '0xXXXXXXXXXXXXXXXX', device has successfully been paired
+Device '0xXXXXXXXXXXXXXXXX' is supported, identified as: SONOFF Zigbee smart plug (S60ZBTPF)
+```
+
+Note the **IEEE address** — that is the `id` you put in `devices.json`.
+
+The remote should identify as a `TS0044`-family device. If Z2M reports it as
+unsupported, capture the `manufacturerName` from the log; that string is what a
+Z2M external converter would key on.
+
+### 4. Close the join window
+
+```bash
+mosquitto_pub -t zigbee2mqtt/bridge/request/permit_join -m '{"time": 0}'
+```
+
+Leaving it open is a mild security hole and invites accidental joins.
+
+### 5. Check what the device actually sends
+
+Before editing config, watch the raw traffic:
+
+```bash
+python util/zigbee_test.py
+```
+
+Press each button on the remote and note the exact `action` strings. Toggle a
+plug by hand and note the field names. **Trust this output over this manual** —
+firmware revisions differ, and the field names you see here are the ones the
+config must use.
+
+For a plug you should see something like:
+
+```json
+{"state": "ON", "power": 41.2, "current": 0.19, "voltage": 231,
+ "energy": 3.61, "linkquality": 120}
+```
+
+For the remote, one message per press:
+
+```json
+{"action": "2_double", "battery": 100, "linkquality": 87}
+```
+
+### 6. Register it in `config/devices.json`, then restart
+
+```bash
+sudo systemctl restart sensor-recorder sensor-dashboard
+```
+
+Both services read the config once at startup.
+
+---
+
+## 4. `config/devices.json` reference
+
+One file, one entry per device — sensors and actuators alike. The top-level key
+is the device's internal name; it is also the InfluxDB bucket suffix, so
+**renaming a key orphans its history** (use `python main.py rename-bucket` if
+you must).
+
+| Field | Required | Meaning |
+|---|---|---|
+| `name` | yes | Human-readable label shown in the app |
+| `type` | yes | **Transport**: `zigbee`, `BLE`, or `DHT11` |
+| `role` | no | **Purpose**: `sensor` (default), `actuator`, `remote` |
+| `id` | yes | BLE node id (int) or Zigbee friendly name / IEEE address |
+| `enabled` | no | `false` hides the device from both services; defaults `true` |
+| `device_class` | no | Free-form label (`plug`, `contact`, `scene_switch`) for humans |
+| `measurements` | yes | `{field: unit}`; fields not listed are discarded. `{}` = record everything |
+| `read_interval_sec` | polled only | Poll period for `DHT11`-style pull sensors |
+| `actions` | remotes | Button-press → command mapping (section 5) |
+
+### Why `type` and `role` are separate
+
+`type` says *how the Pi talks to the device*; `role` says *what the device is
+for*. `recorder.py` dispatches on `type` (open a BLE scanner, or subscribe to
+an MQTT topic), while the UI dispatches on `role` (plot it, or give it a
+button). Folding these into one field — a `zigbee_plug` type — would force both
+halves of the codebase to parse the string and would need a new type for every
+future combination. Keeping them orthogonal means a Zigbee dimmer is
+`type: zigbee, role: actuator` with no code change at all.
+
+### A Smart sensor
+
+```json
+"aqara_front_door": {
+    "name": "Front Door",
+    "type": "zigbee",
+    "id": "0x00158d008c81b79f",
+    "measurements": {
+        "contact": "bool",
+        "battery": "%",
+        "linkquality": "lqi",
+        "device_temperature": "C",
+        "voltage": "mV",
+        "power_outage_count": "count",
+        "trigger_count": "count"
+    }
+}
+```
+
+
+### A smart plug
+
+```json
+"plug_desk": {
+    "name": "Desk Lamp",
+    "role": "actuator",
+    "type": "zigbee",
+    "device_class": "plug",
+    "id": "0x00124b00297a1f3e",
+    "measurements": {
+        "state": "onoff",
+        "power": "W",
+        "current": "A",
+        "voltage": "V",
+        "energy": "kWh",
+        "linkquality": "lqi"
+    }
+}
+```
+
+The recorder additionally derives a numeric `state_on` field (1.0 / 0.0) from
+the `"ON"`/`"OFF"` string, so that "how many hours was this plug on last week"
+is an ordinary InfluxDB query. You do not list it in `measurements`; derived
+fields bypass the filter, the same way `DewPoint` does for the climate sensors.
+
+> **A quirk worth knowing about.** The plugs report whole numbers as integers
+> (`"power": 0` when idle) and fractions as floats (`"power": 41.2` under load).
+> InfluxDB fixes a field's type on the first write and then drops — with a 422 —
+> every later point that disagrees, so an idle plug's first message would
+> otherwise cost you every real reading after it. `recorder.py` pins the
+> metering fields to float before they reach the queue; the list is
+> `ACTUATOR_FLOAT_FIELDS` near the top of the file. It applies to `role:
+> actuator` devices only, so nothing about the existing sensors changes. If a
+> future actuator shows the same habit, add its field names to that list.
+
+Be aware this makes the plugs the chattiest devices on the system: they report
+power changes continuously, so a plug under a varying load can write several
+points a minute. If that becomes too much, drop `current`/`voltage` from
+`measurements` (the recorder discards anything not listed, so nothing else
+changes) or set a `debounce` on the device in Zigbee2MQTT's config.
+
+Energy is recorded from day one — `power` on every report, `energy` as the
+plug's own cumulative kWh counter. Nothing more is needed to start charting
+consumption later.
+
+### A remote
+
+```json
+"remote_1": {
+    "name": "4-Button Remote",
+    "role": "remote",
+    "type": "zigbee",
+    "device_class": "scene_switch",
+    "id": "0x00124b00297a44c1",
+    "measurements": {"action": "event", "battery": "%", "linkquality": "lqi"},
+    "actions": { ... see section 5 ... }
+}
+```
+
+---
+
+## 5. Mapping remote buttons to plugs
+
+The ZS-SR4 emits twelve distinct actions — four buttons × three gestures:
+
+```
+1_single  1_double  1_hold
+2_single  2_double  2_hold
+3_single  3_double  3_hold
+4_single  4_double  4_hold
+```
+
+(`hold` is the long press. Confirm the exact strings with `util/zigbee_test.py`
+— some firmware variants use different gesture names.)
+
+Each action maps to a **list of command specs**. Each spec names one or more
+targets and one command, so a single button press can drive any number of
+actuators:
+
+```json
+"actions": {
+    "1_single": [{"target": "plug_desk", "command": "toggle"}],
+    "1_double": [{"target": "plug_desk", "command": "on"}],
+    "1_hold":   [{"target": "plug_desk", "command": "off"}],
+
+    "4_hold": [
+        {"targets": ["plug_1", "plug_2", "plug_3", "plug_4"], "command": "off"}
+    ],
+
+    "3_double": [
+        {"target": "plug_tv", "command": "on"},
+        {"target": "plug_lamp", "command": "off"}
+    ]
+}
+```
+
+**Spec fields**
+
+| Field | Meaning |
+|---|---|
+| `target` | One device key from `devices.json` |
+| `targets` | A list of device keys — same command to all of them |
+| `command` | `on`, `off`, or `toggle` |
+| `payload` | Raw Zigbee2MQTT payload, used instead of `command` |
+
+`payload` is the escape hatch for anything the three friendly commands don't
+cover, e.g. changing the plug's behaviour after a power cut:
+
+```json
+{"target": "plug_desk", "payload": {"power_on_behavior": "previous"}}
+```
+
+An unmapped action is harmless — it is logged and ignored, so you can leave
+gestures free.
+
+### Example default mapping
+
+The example mapping below gives each button its own plug, plus an
+all-plugs scene on button 4:
+
+- buttons 1–3: `single` = toggle, `double` = force on, `hold` = force off
+- button 4: `single` = toggle plug 4, `double` = **all plugs on**,
+  `hold` = **all plugs off**
+
+Change it to whatever suits the room; only `devices.json` and a recorder
+restart are involved.
+
+```json
+"remote_1": {
+        "name": "4-Button Remote",
+        "role": "remote",
+        "type": "zigbee",
+        "device_class": "scene_switch",
+        "id": "REPLACE_WITH_IEEE_ADDRESS",
+        "enabled": false,
+        "measurements": {
+            "action": "event",
+            "battery": "%",
+            "linkquality": "lqi"
+        },
+        "actions": {
+            "1_single": [{"target": "plug_1", "command": "toggle"}],
+            "1_double": [{"target": "plug_1", "command": "on"}],
+            "1_hold":   [{"target": "plug_1", "command": "off"}],
+
+            "2_single": [{"target": "plug_2", "command": "toggle"}],
+            "2_double": [{"target": "plug_2", "command": "on"}],
+            "2_hold":   [{"target": "plug_2", "command": "off"}],
+
+            "3_single": [{"target": "plug_3", "command": "toggle"}],
+            "3_double": [{"target": "plug_3", "command": "on"}],
+            "3_hold":   [{"target": "plug_3", "command": "off"}],
+
+            "4_single": [{"target": "plug_4", "command": "toggle"}],
+            "4_double": [{"targets": ["plug_1", "plug_2", "plug_3", "plug_4"], "command": "on"}],
+            "4_hold":   [{"targets": ["plug_1", "plug_2", "plug_3", "plug_4"], "command": "off"}]
+        }
+    }
+```
+
+### Where automations will live
+
+Button mappings stay in `devices.json` and are edited by hand — they are part
+of what a device *is*. Time-based and sensor-triggered automations are a
+different animal: they will get their own `config/automations.json`, written
+and reloaded by the webservice so they can be edited from the app. Nothing in
+the current rule engine blocks that; it already works on a generic
+trigger → command-spec structure.
+
+REPLACE THIS COMMENT WITH A SECTION DESCRIBING `config/automations.json` ONCE THIS FUNCTIONALITY IS IMPLEMENTED IN THE WEBAPP
+
+---
+
+## 6. Using the plugs
+
+### In the app
+
+The **Actuators** tab lists every `role: actuator` device as a switch-style
+button:
+
+- **green "ON"** — powered; click to switch off
+- **grey "OFF"** — not powered; click to switch on
+- **dimmed "OFFLINE"** — unreachable; the button is disabled
+- **"—"** — online but no state received yet (usually the first second or two
+  after a restart)
+
+Under each name: live power draw, voltage, cumulative energy, link quality, and
+how long ago the last message arrived. The tab refreshes every 2 seconds from
+an in-memory cache, so it costs nothing.
+
+A click waits up to one second for Zigbee2MQTT to confirm before re-rendering,
+so the button snaps to its real new state rather than an optimistic guess.
+
+The **Remotes** panel below shows the last action seen from each remote — the
+quickest way to check that a new mapping actually fires.
+
+### From the command line
+
+```bash
+# switch on
+mosquitto_pub -t 'zigbee2mqtt/0x00124b00297a1f3e/set' -m '{"state":"ON"}'
+# ask for current state
+mosquitto_pub -t 'zigbee2mqtt/0x00124b00297a1f3e/get' -m '{"state":""}'
+```
+
+### Over HTTP
+
+`GET /api/actuators` returns live state for every controllable device, for
+scripts or a future standalone widget.
+
+---
+
+## 7. Notes on the hardware
+
+**The plugs are routers.** Unlike the battery sensors, a mains-powered Zigbee
+plug is a full router: it stays awake, relays traffic, and extends the mesh.
+Four of them spread around the flat will measurably improve range and
+reliability for the battery-powered contact sensors — so place them for
+coverage, not just convenience. A device only picks its parent at join time,
+though, so pair the plugs *first*, then re-pair a distant contact sensor if you
+want it to route through one.
+
+**The remote cannot drive the plugs by itself.** Tuya scene remotes report to
+the coordinator and do not support direct binding to other devices, so there is
+no configuration in which the remote works with the Pi switched off. The upside
+is that every press passes through homeview, which is exactly what makes the
+app's view of the world complete.
+
+**Latency.** Press → recorder → MQTT → plug is a few tens of milliseconds on a
+healthy mesh. If it feels sluggish, look at `linkquality` first.
+
+---
+
+## 8. Troubleshooting
+
+**Device won't pair**
+Fresh batteries (especially for the remote). Move it next to the Pi. Confirm
+the join window is actually open in the Z2M log. Factory-reset the device and
+retry.
+
+**Paired, but nothing in the app**
+Check `id` in `devices.json` against the Z2M friendly name — they must match
+exactly. Then `python util/zigbee_test.py` to confirm messages are flowing, and
+`journalctl -u sensor-recorder -f` to see whether the recorder subscribed.
+
+**Plug shows OFFLINE but works**
+Availability is probably not enabled in `configuration.yaml` (section 2), so
+the tab is falling back to the 15-minute silence heuristic. A plug that is on
+but idle reports rarely.
+
+**Remote presses do nothing**
+`journalctl -u sensor-recorder -f` and press a button. You should see
+`Remote 'remote_1': action '1_single'`. If the action appears but nothing
+happens, the action string doesn't match a key in `actions` — copy the exact
+string from the log. If nothing appears at all, the recorder isn't subscribed:
+check `id` and that `enabled` is not `false`.
+
+**A plug's numbers stop updating, and the recorder log shows InfluxDB errors**
+Almost certainly a field type conflict — the bucket holds one type and the plug
+is now sending the other. `write_to_influx` catches the error so the service
+keeps running, which means the only symptom is an error line and a field that
+stopped moving. Check which fields the bucket actually has:
+
+```bash
+influx query 'import "influxdata/influxdb/schema"
+  schema.fieldKeys(bucket: "sensor_data_plug_1")'
+```
+
+The fix is to add the offending field to `ACTUATOR_FLOAT_FIELDS` and then drop
+and recreate that plug's bucket, since an existing field's type cannot be
+changed in place.
+
+**Duplicate or double-firing presses**
+The recorder debounces an identical repeat within 0.5 s and ignores actions in
+the first 3 s after startup (which would otherwise replay a retained message).
+If you enabled `retain` for the remote in Z2M, turn it off.
+
+**Finding an IEEE address again**
+
+Paired devices live under the `devices:` key of `configuration.yaml`, unless
+that key points at a separate file (`devices: devices.yaml`), in which case
+look there instead:
+
+```bash
+grep -A2 'devices:' /opt/zigbee2mqtt/data/configuration.yaml
+```
+
+Or ask the bridge, which always works regardless of layout:
+
+```bash
+mosquitto_sub -t "zigbee2mqtt/bridge/devices" -C 1 | python3 -m json.tool
+```

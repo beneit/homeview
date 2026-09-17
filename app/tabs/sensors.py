@@ -3,7 +3,7 @@ Sensors tab: status overview for all configured sensors.
 
 Shows a table with one row per sensor (key, name, type, last signal, battery).
 Clicking a row reveals a detail panel with the latest value for every
-measurement defined in sensors.json for that sensor.
+measurement defined in devices.json for that sensor.
 """
 
 import logging

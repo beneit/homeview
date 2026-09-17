@@ -8,3 +8,4 @@ bleak
 pytz
 pandas
 numpy
+paho-mqtt

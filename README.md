@@ -28,7 +28,13 @@ Run the bootstrap script and start the data collection, dashboard and updating s
 Prints main.py usage pattern to console. Serves as entry point to manipulate services and data management by hand.  
 
 ## recorder.py
-Records sensors and stores data in influxDB. Sensors are defined in config/sensors.json
+Records devices and stores data in influxDB. All devices - sensors, actuators and remotes - are defined in
+config/devices.json. The recorder also runs the remote-control rule engine: a button press on a Zigbee scene
+remote is looked up in that remote's `actions` block and turned into commands for the mapped actuators.
+
+## config/devices.json
+The single device inventory. `type` is the transport (`zigbee`, `BLE`, `DHT11`), `role` is the purpose
+(`sensor`, `actuator`, `remote`). See manual/DEVICE_SETUP.md for the full reference and pairing instructions.
 
 ## webservice.py
 Services functionalities such as data visualization and machine learning use cases. Some functions and variables are
