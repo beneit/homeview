@@ -492,7 +492,14 @@ def validate_action(action, catalog, errs, index=0):
             for key, value in payload.items():
                 if not isinstance(value, (int, float, bool, str)):
                     errs.add(f"{what} payload field {key!r} must be a simple value")
-            out["payload"] = dict(payload)
+            payload = dict(payload)
+            # A raw payload is otherwise passed to Zigbee2MQTT verbatim, but
+            # "state" is the one key it expects in a fixed spelling (ON / OFF /
+            # TOGGLE). Normalise it so a lowercase "on" written by hand behaves
+            # the same as the friendly commands, which always publish uppercase.
+            if isinstance(payload.get("state"), str):
+                payload["state"] = payload["state"].strip().upper()
+            out["payload"] = payload
     else:
         command = str(action.get("command", "")).lower()
         if command not in ("on", "off", "toggle"):

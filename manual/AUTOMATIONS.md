@@ -174,6 +174,16 @@ one automation can drive several actuators:
 `command` is `on`, `off` or `toggle`. Use `payload` for anything else
 Zigbee2MQTT accepts. Targets must be Zigbee devices in `devices.json`.
 
+### Letter case does not matter
+
+`"ON"`, `"on"` and `"On"` are the same thing, on either side of a comparison
+and in a command. Values are normalised when the file is validated — switch
+values to `ON`/`OFF`, commands to lowercase — and string comparisons ignore
+case anyway, so a condition still matches whatever spelling Zigbee2MQTT
+happens to report. A `state` inside a raw `payload` is uppercased too, since
+that is the one key Zigbee2MQTT wants in a fixed spelling. Field names match
+case-insensitively as well, so `temperature` and `Temperature` both work.
+
 ### Field names
 
 Any field a device lists under `measurements`, plus the ones `recorder.py`
@@ -206,7 +216,61 @@ in the status file is what tells you the battery died.
 
 ---
 
-## 5. Testing a new automation
+## 5. In the webservice
+
+The Actuators tab shows the automations below the actuator cards and the
+remotes panel:
+
+```
+⚙ Automations                                    [ + New automation ]
+┌──────────────────────────────────────────────────────────────────┐
+│ TV light at 11:00                                ▶ Run now   ON  │
+│ At 20:58 · if TV state is ON → Living Room LEDs ON               │
+│ last fired 20:58 · 3 times · 20:58 reached                       │
+└──────────────────────────────────────────────────────────────────┘
+```
+
+**The ON/OFF pill** is the same control as an actuator's, and does the same
+kind of thing: it arms or disarms the automation. Clicking it writes
+`enabled` to the file, which the engine picks up within a few seconds — so
+the pill *is* the deploy button.
+
+**▶ Run now** fires the actions immediately, ignoring the trigger *and* the
+condition. It is there for checking that the actions do what you meant while
+you are setting them up. It does not involve the engine at all (an action is
+just a Zigbee command, and the webservice has its own connection), and it
+does not disturb the engine's schedule.
+
+**The third line** is what the engine reported. A skip more recent than the
+last fire replaces it, in amber, with the reason:
+
+```
+⚠ skipped 2m ago — Living Room Temperature stale, last seen 14m ago
+```
+
+**A banner above the list** appears when the engine is not reporting:
+
+```
+⚠ The automation engine stopped reporting 10m ago — is recorder.py running?
+  Automations are not being evaluated.
+```
+
+That banner is the reason the status file exists. With the engine in a
+separate process, a dead recorder looks exactly like "nothing happened to
+trigger anything", so without it an automation that silently never runs is
+indistinguishable from one that is working.
+
+A second banner, in red, appears if the engine or the page rejected part of
+`automations.json`, quoting the problem and saying which of the two
+complained.
+
+`+ New automation` is not wired up yet — add automations to the file by hand
+for now. `GET /api/automations` returns the same information as JSON,
+including `engine_alive`, for checking from outside the browser.
+
+---
+
+## 6. Testing a new automation
 
 Set `"at"` to a minute or two in the future, set `"enabled": true`, save, and
 watch:

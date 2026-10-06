@@ -10,6 +10,9 @@ from flask import jsonify
 from influxdb_client import InfluxDBClient
 from influxdb_client.client.write_api import SYNCHRONOUS
 
+from app.automation import schema as automation_schema, status as automation_status
+from app.automation.state import field_catalog
+from app.automation.store import DEFAULT_PATH as AUTOMATIONS_PATH, AutomationStore
 from app.tabs import dashboard, models, system, sensors, actuators
 from app.util.influxdb import get_bucket_from_sensor, get_latest_reading
 from app.util.zigbee import ZigbeeClient
@@ -52,6 +55,19 @@ TIMEZONE = DASHBOARD_CONFIG.get("timezone", "Europe/Berlin")
 DASH_CFG = DASHBOARD_CONFIG["dashboard"]
 # plots sub-config gets the timezone injected so the plot code can localize times
 PLOTS_CFG = {**DASH_CFG["plots"], "timezone": TIMEZONE}
+
+
+# ---------- AUTOMATIONS ----------
+# The webservice owns config/automations.json: this is where it is edited. It
+# does not evaluate anything -- the engine in recorder.py watches the file and
+# picks up a save within one of its ticks, so saving here is deploying. The
+# catalog (every device field and its kind, derived from devices.json) is what
+# lets the store reject an automation that names a device or field that does
+# not exist, before it ever reaches the engine.
+FIELD_CATALOG = field_catalog(DEVICE_CONFIG)
+AUTOMATION_STORE = AutomationStore(AUTOMATIONS_PATH, DEVICE_CONFIG, FIELD_CATALOG)
+logging.info(f"Automations: {len(AUTOMATION_STORE.snapshot())} loaded from "
+             f"{AUTOMATIONS_PATH}")
 
 
 # ---------- DATABASE SETUP ----------
@@ -182,6 +198,32 @@ def api_actuators():
     return jsonify({"connected": zigbee_client.connected, "devices": out})
 
 
+@dash_app.server.route("/api/automations")
+def api_automations():
+    """
+    Automations and what the engine has done with them.
+
+    Mirrors what the Actuators tab shows, for scripts and for checking from
+    outside the browser whether the engine is alive at all.
+    """
+    AUTOMATION_STORE.reload_if_changed()
+    status = automation_status.read_status()
+    automations = []
+    for item in AUTOMATION_STORE.snapshot():
+        automations.append({
+            **item,
+            "summary": automation_schema.summary(item, DEVICE_CONFIG),
+            "status": automation_status.automation_status(status, item["id"]),
+        })
+    return jsonify({
+        "engine_alive": status.get("engine_alive"),
+        "heartbeat_age": status.get("heartbeat_age"),
+        "config_error": status.get("config_error"),
+        "load_errors": AUTOMATION_STORE.errors,
+        "automations": automations,
+    })
+
+
 # ---------- DASHBOARD TAB LAYOUT (config-driven section order) ----------
 def build_dashboard_tab(theme):
     components = DASH_CFG.get("components", {})
@@ -277,7 +319,7 @@ def switch_tab(dash_click, sensors_click, actuators_click, model_click, system_c
         main_content = sensors.get_layout()
         styles = (base_style, active_style, base_style, base_style, base_style)
     elif section == "nav-actuators":
-        main_content = actuators.get_layout(DEVICE_CONFIG)
+        main_content = actuators.get_layout(DEVICE_CONFIG, AUTOMATION_STORE)
         styles = (base_style, base_style, active_style, base_style, base_style)
     elif section == "nav-models":
         main_content = models.get_layout()
@@ -298,8 +340,10 @@ dashboard.register_dashboard_callbacks(dash_app, client, SENSOR_CONFIG, INFLUX_O
 # Register callbacks for the sensors tab
 sensors.register_sensors_callbacks(dash_app, client, SENSOR_CONFIG, INFLUX_ORG, TIMEZONE)
 
-# Register callbacks for the actuators tab
-actuators.register_actuators_callbacks(dash_app, zigbee_client, DEVICE_CONFIG, TIMEZONE)
+# Register callbacks for the actuators tab (this also covers the automations
+# section embedded in it)
+actuators.register_actuators_callbacks(dash_app, zigbee_client, DEVICE_CONFIG, TIMEZONE,
+                                       automation_store=AUTOMATION_STORE)
 
 
 # ---------- MAIN ----------

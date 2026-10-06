@@ -28,7 +28,9 @@ import time
 
 from app.automation import schema, status as status_file, store
 from app.automation.engine import AutomationEngine, evaluate_conditions
+from app.automation.engine import evaluate_condition
 from app.automation.state import WorldState, field_catalog
+from app.util.zigbee import build_set_payload
 
 # ---------------------------------------------------------------------- #
 #  Fixtures                                                              #
@@ -215,6 +217,58 @@ def test_schema():
     check("summary reads as a sentence",
           "At 11:00" in text and "TV state is ON" in text and "Corner Light ON" in text,
           text)
+
+
+# ---------------------------------------------------------------------- #
+#  Letter case                                                           #
+# ---------------------------------------------------------------------- #
+def test_case_insensitivity():
+    section("letter case")
+    errs = schema._Errors("x")
+
+    stored = set()
+    for written in ("ON", "on", "On", True):
+        good, _ = schema.validate_automation(automation(conditions=[
+            {"kind": "device", "device": "plug_1", "field": "state",
+             "op": "==", "value": written}]), CATALOG)
+        stored.add(good["conditions"][0]["value"])
+    check("however a switch condition is written, it stores as 'ON'",
+          stored == {"ON"}, stored)
+
+    world = FakeWorld()
+    results = set()
+    for reported in ("ON", "on", "On"):
+        world.set("plug_1", "state", reported)
+        for want in ("ON", "on"):
+            result, _ = evaluate_condition(
+                world, {"kind": "device", "device": "plug_1", "field": "state",
+                        "op": "==", "value": want}, device_config=DEVICES)
+            results.add(result)
+    check("a switch condition matches regardless of either side's case",
+          results == {True}, results)
+
+    published = set()
+    for written in ("on", "ON", "On"):
+        action = schema.validate_action(
+            {"target": "plug_2", "command": written}, CATALOG, errs, 0)
+        published.add(build_set_payload(action)["state"])
+    check("however a command is written, it publishes as 'ON'",
+          published == {"ON"}, published)
+
+    action = schema.validate_action(
+        {"target": "plug_2", "payload": {"state": "on", "power_on_behavior": "on"}},
+        CATALOG, errs, 0)
+    payload = build_set_payload(action)
+    check("a raw payload's state is normalised to uppercase",
+          payload["state"] == "ON", payload)
+    check("the rest of a raw payload is left alone",
+          payload["power_on_behavior"] == "on", payload)
+
+    good, _ = schema.validate_automation(automation(
+        trigger={"kind": "state_change", "device": "plug_1",
+                 "field": "state", "to": "on"}), CATALOG)
+    check("a state_change target value is normalised too",
+          good["trigger"]["to"] == "ON", good["trigger"])
 
 
 # ---------------------------------------------------------------------- #
@@ -668,7 +722,7 @@ def test_status_file():
 # ---------------------------------------------------------------------- #
 def main():
     print("Automation engine checks")
-    for test in (test_schema, test_store, test_time_of_day, test_missed_window,
+    for test in (test_schema, test_case_insensitivity, test_store, test_time_of_day, test_missed_window,
                  test_days_filter, test_interval, test_state_change, test_threshold,
                  test_conditions, test_time_conditions, test_hot_reload,
                  test_cooldown, test_multi_action, test_status_file):

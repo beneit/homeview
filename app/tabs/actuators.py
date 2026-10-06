@@ -16,14 +16,24 @@ tab, the Zigbee remote, or someone pressing the button on the plug itself.
 Below the actuators, a small read-only panel lists the configured remotes and
 the last button press seen from each, which makes it easy to check that a new
 mapping in devices.json actually fires.
+
+Below that again, :mod:`app.tabs.automations` renders the automations section.
+It lives in its own module because it has its own data sources (the config file
+and the engine's status file) and will grow an editor; it is embedded here
+rather than given its own nav tab so that an automation and the actuators it
+drives are visible together.
 """
 
 import logging
-import time
-from datetime import datetime
 
 import pytz
 from dash import html, dcc, Input, Output, State, ALL, ctx, no_update
+
+from app.tabs import automations
+from app.tabs.ui import (
+    BANNER_HIDDEN, BANNER_WARN, BTN_OFF, BTN_OFFLINE, BTN_ON, BTN_UNKNOWN,
+    CARD_STYLE, META_STYLE, NAME_STYLE, SECTION_NOTE_STYLE, ago,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -31,54 +41,6 @@ logger = logging.getLogger(__name__)
 REFRESH_MS = 2000
 # If Zigbee2MQTT's availability feature is off, treat silence this long as offline.
 STALE_AFTER_SECONDS = 15 * 60
-
-_CARD_STYLE = {
-    "display": "flex",
-    "alignItems": "center",
-    "justifyContent": "space-between",
-    "gap": "16px",
-    "backgroundColor": "#1e1e1e",
-    "border": "1px solid #333",
-    "borderRadius": "10px",
-    "padding": "14px 18px",
-    "marginBottom": "10px",
-}
-
-_BTN_BASE = {
-    "minWidth": "110px",
-    "padding": "10px 18px",
-    "borderRadius": "999px",
-    "fontWeight": "bold",
-    "fontSize": "0.95em",
-    "letterSpacing": "0.05em",
-    "transition": "background-color 120ms ease, border-color 120ms ease",
-}
-
-_BTN_ON = _BTN_BASE | {
-    "backgroundColor": "#1d6b42",
-    "border": "1px solid #34a866",
-    "color": "#eafff2",
-    "cursor": "pointer",
-}
-_BTN_OFF = _BTN_BASE | {
-    "backgroundColor": "transparent",
-    "border": "1px solid #555",
-    "color": "#b0b0b0",
-    "cursor": "pointer",
-}
-_BTN_OFFLINE = _BTN_BASE | {
-    "backgroundColor": "#161616",
-    "border": "1px dashed #3a3a3a",
-    "color": "#5f5f5f",
-    "cursor": "not-allowed",
-}
-_BTN_UNKNOWN = _BTN_BASE | {
-    "backgroundColor": "transparent",
-    "border": "1px solid #444",
-    "color": "#777",
-    "cursor": "pointer",
-}
-
 
 def _actuators(device_config):
     return [(k, c) for k, c in device_config.items()
@@ -90,19 +52,15 @@ def _remotes(device_config):
             if c.get("role") == "remote" and c.get("enabled", True)]
 
 
-def _ago(ts, local_tz):
-    if not ts:
-        return "never"
-    delta = time.time() - ts
-    if delta < 60:
-        return f"{int(delta)}s ago"
-    if delta < 3600:
-        return f"{int(delta // 60)}m ago"
-    stamp = datetime.fromtimestamp(ts, local_tz)
-    return stamp.strftime("%d.%m. %H:%M")
+def get_layout(device_config, automation_store=None):
+    """
+    The Actuators tab: actuator cards, the remotes panel, and automations.
 
-
-def get_layout(device_config):
+    Args:
+        automation_store (AutomationStore): passed through to the automations
+            section. When it is None the section still renders and explains
+            that no store is configured, rather than disappearing silently.
+    """
     actuators = _actuators(device_config)
     remotes = _remotes(device_config)
 
@@ -115,6 +73,7 @@ def get_layout(device_config):
                     "config/devices.json with \"role\": \"actuator\" — see manual/DEVICE_SETUP.md.",
                     style={"color": "#888", "fontStyle": "italic", "textAlign": "center"},
                 ),
+                automations.get_layout(device_config, automation_store),
             ]
         )
 
@@ -125,20 +84,19 @@ def get_layout(device_config):
                 [
                     html.Div(
                         [
-                            html.Div(cfg.get("name", key),
-                                     style={"fontSize": "1.05em", "fontWeight": "600"}),
+                            html.Div(cfg.get("name", key), style=NAME_STYLE),
                             html.Div(id={"type": "act-meta", "index": key},
-                                     style={"fontSize": "0.78em", "color": "#888", "marginTop": "3px"}),
+                                     style=META_STYLE),
                         ]
                     ),
                     html.Button(
                         "…",
                         id={"type": "act-btn", "index": key},
                         n_clicks=0,
-                        style=_BTN_UNKNOWN,
+                        style=BTN_UNKNOWN,
                     ),
                 ],
-                style=_CARD_STYLE,
+                style=CARD_STYLE,
             )
         )
 
@@ -157,16 +115,27 @@ def get_layout(device_config):
             html.Div(
                 "Read-only. Button mappings live on each remote's \"actions\" block in devices.json "
                 "and are executed by recorder.py.",
-                style={"fontSize": "0.78em", "color": "#666", "marginBottom": "0.8em"},
+                style=SECTION_NOTE_STYLE,
             ),
             html.Div(id="remotes-panel"),
         ]
 
+    children.append(automations.get_layout(device_config, automation_store))
+
     return html.Div(children)
 
 
-def register_actuators_callbacks(app, zigbee_client, device_config, timezone_str="Europe/Berlin"):
+def register_actuators_callbacks(app, zigbee_client, device_config,
+                                 timezone_str="Europe/Berlin",
+                                 automation_store=None):
     local_tz = pytz.timezone(timezone_str)
+
+    # The automations section is part of this tab, so its callbacks are
+    # registered here too -- one call from webservice.py covers the whole tab.
+    automations.register_automations_callbacks(
+        app, automation_store, device_config=device_config,
+        zigbee_client=zigbee_client, timezone_str=timezone_str,
+    )
 
     # ------------------------------------------------------------------ #
     #  Callback 1: a click toggles the plug                              #
@@ -216,19 +185,19 @@ def register_actuators_callbacks(app, zigbee_client, device_config, timezone_str
 
             if online is False:
                 labels.append("OFFLINE")
-                styles.append(_BTN_OFFLINE)
+                styles.append(BTN_OFFLINE)
                 disabled.append(True)
             elif raw_state == "ON":
                 labels.append("ON")
-                styles.append(_BTN_ON)
+                styles.append(BTN_ON)
                 disabled.append(False)
             elif raw_state == "OFF":
                 labels.append("OFF")
-                styles.append(_BTN_OFF)
+                styles.append(BTN_OFF)
                 disabled.append(False)
             else:
                 labels.append("—")
-                styles.append(_BTN_UNKNOWN)
+                styles.append(BTN_UNKNOWN)
                 disabled.append(False)
 
             bits = []
@@ -244,16 +213,15 @@ def register_actuators_callbacks(app, zigbee_client, device_config, timezone_str
             lqi = state.get("linkquality")
             if isinstance(lqi, (int, float)):
                 bits.append(f"lqi {lqi:.0f}")
-            bits.append(_ago(snap["last_seen"], local_tz))
+            bits.append(ago(snap["last_seen"], local_tz))
             metas.append(" · ".join(bits))
 
         if zigbee_client.connected:
             conn_text = ""
-            conn_style = {"display": "none"}
+            conn_style = BANNER_HIDDEN
         else:
             conn_text = "⚠ Not connected to Zigbee2MQTT — control and status are unavailable."
-            conn_style = {"textAlign": "center", "fontSize": "0.8em",
-                          "color": "#e08a5a", "marginBottom": "1em"}
+            conn_style = BANNER_WARN
 
         return labels, styles, disabled, metas, conn_text, conn_style
 
@@ -290,12 +258,12 @@ def register_actuators_callbacks(app, zigbee_client, device_config, timezone_str
                             ]
                         ),
                         html.Div(
-                            f"last action: {action} · {_ago(snap['last_seen'], local_tz)} · "
+                            f"last action: {action} · {ago(snap['last_seen'], local_tz)} · "
                             f"battery {battery_str} · {n_mapped} mapped",
                             style={"fontSize": "0.78em", "color": "#888"},
                         ),
                     ],
-                    style=_CARD_STYLE | {"display": "block"},
+                    style=CARD_STYLE | {"display": "block"},
                 )
             )
         return cards

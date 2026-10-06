@@ -47,4 +47,5 @@ The single device inventory. `type` is the transport (`zigbee`, `BLE`, `DHT11`),
 
 ## webservice.py
 Services functionalities such as data visualization and machine learning use cases. Some functions and variables are
-defined in config/dashboard.json
+defined in config/dashboard.json. The Actuators tab also lists the automations, with an on/off switch, a "Run now"
+button and a warning when the engine in recorder.py is not reporting.
