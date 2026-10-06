@@ -264,9 +264,61 @@ A second banner, in red, appears if the engine or the page rejected part of
 `automations.json`, quoting the problem and saying which of the two
 complained.
 
-`+ New automation` is not wired up yet — add automations to the file by hand
-for now. `GET /api/automations` returns the same information as JSON,
-including `engine_alive`, for checking from outside the browser.
+`GET /api/automations` returns the same information as JSON, including
+`engine_alive`, for checking from outside the browser.
+
+### The editor
+
+`+ New automation`, or `✎ Edit` on a card, opens a form above the list:
+
+```
+Name    [ TV light in the morning              ]  (x) switched on
+Notes   [ optional, ignored by the engine      ]
+
+Trigger — the moment something happens
+When    [ Living Room · Temperature        v ]
+        [ rises above v ]  [ 24 ]  °C   deadband +/-  [ 0.5 ]
+        currently 21.4 °C (3s ago) — below the threshold
+
+Condition — must hold at that moment, or nothing runs
+Only run if  [ TV · state                 v ]  [ is v ]  [ ON v ]
+        currently OFF (2s ago) — condition does not hold right now
+
+Actions — grouped, so one automation can switch several things at once
+then    [ Living Room LEDs              ]  [ turn ON  v ]  X
+and     [ TV                            ]  [ turn OFF v ]  X
++ Add action
+
+[ Save ]  [ Cancel ]                                        [ Delete ]
+```
+
+**Both selectors are one searchable dropdown**, not a device dropdown followed
+by a field dropdown. Typing "kitchen hum" finds *Kitchen · Humidity* among the
+60-odd device fields. The two time-based conditions sit in the same list, below
+the devices.
+
+**You never choose a trigger "kind".** Pick what to watch and the rest
+follows: a number gets a threshold with a deadband, anything else gets a state
+change (`becomes open`, `becomes ON`). `state_change` and `threshold` are the
+file's words, not the form's.
+
+**The line under each row is live**, and comes from the same evaluator the
+engine uses — so if the preview says the condition holds, the engine agrees. It
+also warns when a threshold is already exceeded (it will fire on the next
+crossing, not immediately) and when a value is too stale to use.
+
+**An action row can address several devices at once**; several rows can do
+different things in one automation. An empty row is ignored, a half-filled one
+is reported rather than silently dropped.
+
+**Save validates with exactly the same code the engine uses**, so the editor
+cannot write a file the engine would reject. Problems are listed under the
+form and nothing is written until they are fixed. **Delete** asks for a second
+click rather than opening a dialog.
+
+A newly created automation starts switched off, so nothing half-configured can
+fire while you are still thinking about it. Hand-edited fields the form does
+not show (`min_interval_sec`) are preserved when you save from the UI.
 
 ---
 

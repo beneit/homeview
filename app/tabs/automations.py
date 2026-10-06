@@ -44,22 +44,28 @@ import pytz
 from dash import ALL, Input, Output, State, ctx, dcc, html, no_update
 
 from app.automation import schema, status as status_file
+from app.automation.state import field_catalog
 from app.automation.store import DEFAULT_PATH as DEFAULT_CONFIG_PATH
+from app.tabs import automation_editor
 from app.tabs.ui import (
     BANNER_ERROR, BANNER_HIDDEN, BANNER_WARN, BTN_OFF, BTN_ON, BTN_SUBTLE,
-    BTN_SUBTLE_DISABLED, CARD_STYLE, COLOR_AMBER, COLOR_MUTED,
-    META_STYLE, NAME_STYLE, SECTION_NOTE_STYLE, ago,
+    CARD_STYLE, COLOR_AMBER, COLOR_MUTED, META_STYLE, NAME_STYLE,
+    SECTION_NOTE_STYLE, ago,
 )
 from app.util.zigbee import dispatch_specs
 
 logger = logging.getLogger(__name__)
 
-REFRESH_MS = 2000
+# The engine ticks every 5 s, so nothing in the status file can be fresher
+# than that: polling faster would only add HTTP requests and log lines. A click
+# on a pill or on Run now refreshes immediately via autom-tick, so this
+# interval only governs how quickly a fire or a skip by the engine appears.
+REFRESH_MS = 5000
 
 _EMPTY_NOTE = (
-    "No automations yet. Add them to config/automations.json — see "
-    "manual/AUTOMATIONS.md for the format. The engine picks up changes within "
-    "a few seconds, without a restart."
+    "No automations yet. Use “+ New automation” above, or add them to "
+    "config/automations.json by hand — see manual/AUTOMATIONS.md. Either way "
+    "the engine picks up the change within a few seconds, without a restart."
 )
 
 
@@ -124,6 +130,10 @@ def render_card(automation, entry, device_config=None, local_tz=None):
                                 n_clicks=0, style=BTN_SUBTLE,
                                 title="Run this automation's actions now, "
                                       "ignoring its trigger and condition"),
+                    html.Button("✎ Edit",
+                                id={"type": "autom-edit", "index": auto_id},
+                                n_clicks=0, style=BTN_SUBTLE,
+                                title="Change this automation"),
                     html.Button("ON" if enabled else "OFF",
                                 id={"type": "autom-toggle", "index": auto_id},
                                 n_clicks=0, style=BTN_ON if enabled else BTN_OFF,
@@ -318,15 +328,19 @@ def apply_action(store, trigger, clicked, zigbee_client=None, device_config=None
 # ---------------------------------------------------------------------- #
 #  Layout                                                                #
 # ---------------------------------------------------------------------- #
-def get_layout(device_config=None, store=None, status_path=None):
+def get_layout(device_config=None, store=None, status_path=None, catalog=None):
     """
     The automations section, embedded by the Actuators tab.
 
     Self-contained, including its own ``dcc.Interval``: the actuators layout
     returns early when no actuators are configured, and this section should
     still work in that case.
+
+    The editor panel is part of this layout and hidden, rather than built when
+    it is opened -- see :mod:`app.tabs.automation_editor` for why that matters.
     """
-    del device_config, store, status_path     # read in the callbacks, live
+    del store, status_path                    # read in the callbacks, live
+    catalog = catalog if catalog is not None else field_catalog(device_config)
     return html.Div(
         [
             html.Div(
@@ -334,10 +348,8 @@ def get_layout(device_config=None, store=None, status_path=None):
                     html.H4("⚙ Automations",
                             style={"margin": 0, "color": "#aaa"}),
                     html.Button("+ New automation", id="autom-new", n_clicks=0,
-                                style=BTN_SUBTLE_DISABLED, disabled=True,
-                                title="The editor is not built yet — add "
-                                      "automations in config/automations.json "
-                                      "for now"),
+                                style=BTN_SUBTLE,
+                                title="Create an automation"),
                 ],
                 style={"display": "flex", "alignItems": "center",
                        "justifyContent": "space-between", "marginTop": "2.5em",
@@ -355,6 +367,7 @@ def get_layout(device_config=None, store=None, status_path=None):
             dcc.Store(id="autom-version", data=None),
             html.Div(id="automations-engine-status", style=BANNER_HIDDEN),
             html.Div(id="automations-problems", style=BANNER_HIDDEN),
+            automation_editor.get_layout(device_config, catalog),
             html.Div(id="automations-list"),
             html.Div(id="autom-feedback", style=META_STYLE),
         ]
@@ -367,7 +380,7 @@ def get_layout(device_config=None, store=None, status_path=None):
 def register_automations_callbacks(app, store, device_config=None,
                                    zigbee_client=None,
                                    timezone_str="Europe/Berlin",
-                                   status_path=None):
+                                   status_path=None, catalog=None, world=None):
     """
     Wire up the section.
 
@@ -377,10 +390,16 @@ def register_automations_callbacks(app, store, device_config=None,
             within one of its ticks, so saving is deploying.
         zigbee_client (ZigbeeClient): used only by "Run now".
         status_path (str): defaults to the engine's status file.
+        catalog (dict): device fields and their kinds, for the editor.
+        world (WorldState): optional, for the editor's live readouts.
     """
     local_tz = pytz.timezone(timezone_str)
     status_path = status_path or status_file.DEFAULT_PATH
     device_config = device_config or {}
+    catalog = catalog if catalog is not None else field_catalog(device_config)
+
+    automation_editor.register_editor_callbacks(
+        app, store, device_config=device_config, catalog=catalog, world=world)
 
     def _read():
         """Current configuration and engine status, refreshed from disk."""
@@ -404,9 +423,10 @@ def register_automations_callbacks(app, store, device_config=None,
         Output("automations-problems", "style"),
         Input("automations-interval", "n_intervals"),
         Input("autom-tick", "data"),
+        Input("autom-saved", "data"),
         State("autom-version", "data"),
     )
-    def refresh_structure(_n, _tick, known_version):
+    def refresh_structure(_n, _tick, _saved, known_version):
         automations, errors, status = _read()
         return build_structure(automations, errors, status, device_config,
                                local_tz, known_version)
@@ -419,8 +439,9 @@ def register_automations_callbacks(app, store, device_config=None,
         Output({"type": "autom-meta", "index": ALL}, "style"),
         Input("automations-interval", "n_intervals"),
         Input("autom-tick", "data"),
+        Input("autom-saved", "data"),
     )
-    def refresh_meta(_n, _tick):
+    def refresh_meta(_n, _tick, _saved):
         automations, _errors, status = _read()
         # Read the ids back out of the callback context rather than assuming
         # the order matches the config: Dash decides the matching order.

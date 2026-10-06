@@ -3,6 +3,7 @@ import json
 import logging
 import os
 import sys
+from datetime import datetime
 
 import dash
 from dash import html, Input, Output
@@ -11,7 +12,7 @@ from influxdb_client import InfluxDBClient
 from influxdb_client.client.write_api import SYNCHRONOUS
 
 from app.automation import schema as automation_schema, status as automation_status
-from app.automation.state import field_catalog
+from app.automation.state import WorldState, cached_reader, field_catalog
 from app.automation.store import DEFAULT_PATH as AUTOMATIONS_PATH, AutomationStore
 from app.tabs import dashboard, models, system, sensors, actuators
 from app.util.influxdb import get_bucket_from_sensor, get_latest_reading
@@ -24,6 +25,16 @@ logging.basicConfig(
     format='%(asctime)s - %(levelname)s - %(name)s - %(message)s',
     handlers=[logging.StreamHandler(sys.stdout)]
 )
+
+# Dash is a single-page app: every callback is an HTTP POST to
+# /_dash-update-component, and the tabs poll on dcc.Interval components. The
+# WSGI server logs one INFO line per request, so an open browser produces a
+# steady stream of them -- several per poll, none of them about anything that
+# happened. They drown the application's own log in journalctl, so the request
+# logger is raised to WARNING (where a 4xx/5xx still shows). Set
+# WERKZEUG_LOG_LEVEL=INFO to get them back when debugging the HTTP layer.
+logging.getLogger('werkzeug').setLevel(
+    os.environ.get('WERKZEUG_LOG_LEVEL', 'WARNING').upper())
 
 # ---------- CONFIG LOADING ----------
 with open("config/dashboard.json") as f:
@@ -38,6 +49,11 @@ with open("config/devices.json") as f:
 SENSOR_CONFIG = {k: v for k, v in DEVICE_CONFIG.items() if v.get("role", "sensor") == "sensor"}
 CONTROL_CONFIG = {k: v for k, v in DEVICE_CONFIG.items()
                   if v.get("role") in ("actuator", "remote") and v.get("type") == "zigbee"}
+# Every Zigbee device, whatever its role. The webservice subscribes to the
+# sensors too -- not to record them, which is the recorder's job, but so the
+# automation editor can show what a contact sensor or a plug is reporting right
+# now while a condition is being written.
+ZIGBEE_CONFIG = {k: v for k, v in DEVICE_CONFIG.items() if v.get("type") == "zigbee"}
 
 INFLUX_URL = DASHBOARD_CONFIG["influx"]["url"]
 INFLUX_TOKEN = DASHBOARD_CONFIG["influx"]["token"]
@@ -68,6 +84,12 @@ FIELD_CATALOG = field_catalog(DEVICE_CONFIG)
 AUTOMATION_STORE = AutomationStore(AUTOMATIONS_PATH, DEVICE_CONFIG, FIELD_CATALOG)
 logging.info(f"Automations: {len(AUTOMATION_STORE.snapshot())} loaded from "
              f"{AUTOMATIONS_PATH}")
+
+# How long a value may be reused for the editor's live readout. The sensors
+# themselves report every few seconds, so a two-second cache costs nothing in
+# freshness and turns "one query per field per poll per open editor" into
+# something that cannot surprise InfluxDB.
+PREVIEW_CACHE_TTL = 2.0
 
 
 # ---------- DATABASE SETUP ----------
@@ -105,14 +127,48 @@ zigbee_client = ZigbeeClient(
     base_topic=MQTT_BASE_TOPIC,
     client_id=f"homeview-webservice-{os.getpid()}",
 )
-for node, cfg in CONTROL_CONFIG.items():
+for node, cfg in ZIGBEE_CONFIG.items():
     zigbee_id = cfg.get("id")
     if zigbee_id and not str(zigbee_id).startswith("REPLACE_WITH"):
+        # Only mains-powered actuators are asked to republish on connect; a
+        # sleeping battery sensor has nothing to answer with and would only
+        # time out noisily in the Zigbee2MQTT log.
         zigbee_client.register(node, zigbee_id, prime=cfg.get("role") == "actuator")
-    else:
+    elif node in CONTROL_CONFIG:
         logging.warning(f"Device '{node}' has no usable zigbee id; it will not be controllable")
 zigbee_client.start()
 atexit.register(zigbee_client.stop)
+
+
+# ---------- LIVE VALUES FOR THE AUTOMATION EDITOR ----------
+# The recorder's WorldState is fed by its own writer task; the webservice has
+# no such stream, so Zigbee values come from the client's cache above and
+# everything else (the BLE sensors) is fetched from InfluxDB on demand. This is
+# only ever consulted while the editor is open.
+def _influx_reader(node, field):
+    cfg = DEVICE_CONFIG.get(node)
+    if not cfg:
+        return None, None
+    reading = get_latest_reading(client, INFLUX_ORG, cfg["bucket"], [field], "-6h")
+    entry = reading.get(field)
+    if not entry:
+        return None, None
+    timestamp = None
+    if entry.get("time"):
+        try:
+            timestamp = datetime.fromisoformat(
+                entry["time"].replace("Z", "+00:00")).timestamp()
+        except ValueError:
+            timestamp = None
+    return entry["value"], timestamp
+
+
+WORLD = WorldState(
+    DEVICE_CONFIG,
+    zigbee_client=zigbee_client,
+    timezone=TIMEZONE,
+    fallback_reader=cached_reader(_influx_reader, ttl=PREVIEW_CACHE_TTL),
+)
 
 
 # ---------- DASH APP ----------
@@ -319,7 +375,8 @@ def switch_tab(dash_click, sensors_click, actuators_click, model_click, system_c
         main_content = sensors.get_layout()
         styles = (base_style, active_style, base_style, base_style, base_style)
     elif section == "nav-actuators":
-        main_content = actuators.get_layout(DEVICE_CONFIG, AUTOMATION_STORE)
+        main_content = actuators.get_layout(DEVICE_CONFIG, AUTOMATION_STORE,
+                                            FIELD_CATALOG)
         styles = (base_style, base_style, active_style, base_style, base_style)
     elif section == "nav-models":
         main_content = models.get_layout()
@@ -343,7 +400,8 @@ sensors.register_sensors_callbacks(dash_app, client, SENSOR_CONFIG, INFLUX_ORG, 
 # Register callbacks for the actuators tab (this also covers the automations
 # section embedded in it)
 actuators.register_actuators_callbacks(dash_app, zigbee_client, DEVICE_CONFIG, TIMEZONE,
-                                       automation_store=AUTOMATION_STORE)
+                                       automation_store=AUTOMATION_STORE,
+                                       catalog=FIELD_CATALOG, world=WORLD)
 
 
 # ---------- MAIN ----------

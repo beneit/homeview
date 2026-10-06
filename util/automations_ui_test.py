@@ -24,7 +24,7 @@ from dash import no_update
 
 from app.automation import schema, status as status_file, store
 from app.automation.state import field_catalog
-from app.tabs import automations as tab
+from app.tabs import automation_editor as ed, automations as tab
 from app.tabs.ui import BTN_OFF, BTN_ON
 
 DEVICES = {
@@ -138,6 +138,12 @@ def alive_status(**entries):
 
 
 # ---------------------------------------------------------------------- #
+def editor_values(automation=None):
+    """Widget values as the editor would hold them for this automation."""
+    values, actions = ed.widgets_from_automation(automation, CATALOG)
+    return values, actions
+
+
 def test_card():
     section("card contents")
     card = tab.render_card(automation(), {}, DEVICES)
@@ -365,7 +371,8 @@ def test_actions():
 def test_layout():
     section("layout")
     layout = tab.get_layout(DEVICES, None)
-    ids = {getattr(n, "id", None) for n in find(layout, lambda n: True)}
+    ids = {getattr(n, "id", None) for n in find(layout, lambda n: True)
+           if isinstance(getattr(n, "id", None), str)}
     for required in ("automations-interval", "automations-list", "autom-tick",
                      "autom-version", "automations-engine-status",
                      "automations-problems", "autom-feedback"):
@@ -379,10 +386,338 @@ def test_layout():
           "condition must hold" in text, text)
 
 
+# ---------------------------------------------------------------------- #
+#  Editor                                                                #
+# ---------------------------------------------------------------------- #
+def roundtrip(automation):
+    """automation -> widgets -> automation, as saving it would do."""
+    values, actions = ed.widgets_from_automation(automation, CATALOG)
+    rebuilt, errors = ed.automation_from_widgets(
+        values, actions, automation.get("id"), CATALOG, DEVICES,
+        preserve=automation)
+    return rebuilt, errors
+
+
+def test_editor_roundtrip():
+    section("editor: every kind survives a round trip")
+
+    cases = {
+        "time of day": automation(),
+        "interval": automation(trigger={"kind": "interval", "every_sec": 900,
+                                        "days": ["sat", "sun"]}, conditions=[]),
+        "threshold": automation(
+            trigger={"kind": "threshold", "device": "nRF52_3",
+                     "field": "Temperature", "direction": "above",
+                     "value": 24.0, "hysteresis": 0.5}, conditions=[]),
+        "state change": automation(
+            trigger={"kind": "state_change", "device": "plug_1",
+                     "field": "state", "to": "OFF"}, conditions=[]),
+        "state change with from": automation(
+            trigger={"kind": "state_change", "device": "plug_1",
+                     "field": "state", "to": "OFF", "from": "ON"}, conditions=[]),
+        "numeric condition": automation(conditions=[
+            {"kind": "device", "device": "nRF52_3", "field": "Temperature",
+             "op": "<", "value": 18.0}]),
+        "time range condition": automation(conditions=[
+            {"kind": "time_range", "after": "22:00", "before": "06:00"}]),
+        "weekday condition": automation(conditions=[
+            {"kind": "weekday", "days": ["sat", "sun"]}]),
+        "several actions": automation(actions=[
+            {"target": "plug_1", "command": "off"},
+            {"targets": ["plug_2", "plug_1"], "command": "on"}]),
+        "disabled": automation(enabled=False),
+        # Fields a hand-written automation may carry that the form either
+        # shows (notes) or does not (min_interval_sec). Neither may be lost by
+        # editing the automation in the UI.
+        "notes and cooldown": automation(notes="Morning Light",
+                                         min_interval_sec=120),
+    }
+    for label, original in cases.items():
+        rebuilt, errors = roundtrip(original)
+        check(f"{label} survives the editor unchanged",
+              rebuilt == original, f"errors={errors}\n       got {rebuilt}")
+
+    # The *kind* is derived from the field, never asked for.
+    values, _ = ed.widgets_from_automation(cases["threshold"], CATALOG)
+    check("a threshold trigger loads as its device field, not as a kind",
+          values["trig_what"] == ed.pair_value("nRF52_3", "Temperature"),
+          values["trig_what"])
+    rebuilt, _ = roundtrip(cases["state change"])
+    check("a discrete field produces a state_change",
+          rebuilt["trigger"]["kind"] == "state_change")
+    rebuilt, _ = roundtrip(cases["threshold"])
+    check("a numeric field produces a threshold",
+          rebuilt["trigger"]["kind"] == "threshold")
+
+
+def test_editor_defaults():
+    section("editor: a blank form")
+    values, actions = ed.widgets_from_automation(None, CATALOG)
+    check("a new automation starts with nothing chosen",
+          values["trig_what"] is None and values["cond_what"] == "none", values)
+    check("a new automation starts switched off", values["enabled"] == [], values)
+    check("a new automation starts with no actions", actions == [], actions)
+
+    # Opening B after A must not leave A's values in B's hidden groups.
+    loaded, _ = ed.widgets_from_automation(automation(trigger={
+        "kind": "threshold", "device": "nRF52_3", "field": "Temperature",
+        "direction": "below", "value": 5.0, "hysteresis": 0.0}), CATALOG)
+    check("loading an automation resets the groups it does not use",
+          loaded["at"] == "08:00" and loaded["to"] is None, loaded)
+
+    values, actions = ed.widgets_from_automation(
+        automation(notes="Morning Light", min_interval_sec=120), CATALOG)
+    check("notes are loaded into the form", values["notes"] == "Morning Light")
+    rebuilt, _errors = ed.automation_from_widgets(
+        values, actions, "auto_one", CATALOG, DEVICES, preserve=None)
+    check("without the original, an unexposed field falls back to its default",
+          rebuilt["min_interval_sec"] == 0, rebuilt)
+    rebuilt, _errors = ed.automation_from_widgets(
+        values, actions, "auto_one", CATALOG, DEVICES,
+        preserve={"min_interval_sec": 120})
+    check("editing an automation keeps the fields the form does not show",
+          rebuilt["min_interval_sec"] == 120, rebuilt)
+
+    check("15 minutes round-trips as 15 minutes",
+          ed.split_interval(900) == (15, 60), ed.split_interval(900))
+    check("two hours round-trips as hours",
+          ed.split_interval(7200) == (2, 3600), ed.split_interval(7200))
+    check("an awkward interval falls back to seconds",
+          ed.split_interval(95) == (95, 1), ed.split_interval(95))
+
+
+def test_editor_validation():
+    section("editor: validation")
+    values, actions = ed.widgets_from_automation(automation(), CATALOG)
+
+    blank = dict(values, name="   ")
+    _rebuilt, errors = ed.automation_from_widgets(blank, actions, None, CATALOG)
+    check("a missing name is caught", any("name" in e for e in errors), errors)
+
+    nothing = dict(values, trig_what=None)
+    _rebuilt, errors = ed.automation_from_widgets(nothing, actions, None, CATALOG)
+    check("no trigger chosen is caught",
+          any("trigger" in e for e in errors), errors)
+
+    _rebuilt, errors = ed.automation_from_widgets(values, [], None, CATALOG)
+    check("no actions is caught", any("action" in e for e in errors), errors)
+
+    _rebuilt, errors = ed.automation_from_widgets(
+        values, [[["plug_2"], None]], None, CATALOG)
+    check("a half-filled action row is reported rather than dropped",
+          any("choose what to do" in e for e in errors), errors)
+
+    _rebuilt, errors = ed.automation_from_widgets(
+        values, [[[], None], [["plug_2"], "on"]], None, CATALOG)
+    check("an empty action row is simply ignored", not errors, errors)
+
+    no_threshold = dict(values, trig_what=ed.pair_value("nRF52_3", "Temperature"),
+                        threshold=None)
+    _rebuilt, errors = ed.automation_from_widgets(no_threshold, actions, None, CATALOG)
+    check("an empty threshold box is caught",
+          any("threshold" in e for e in errors), errors)
+
+    no_value = dict(values, cond_what=ed.pair_value("nRF52_3", "Temperature"),
+                    cond_num=None, cond_op=">")
+    _rebuilt, errors = ed.automation_from_widgets(no_value, actions, None, CATALOG)
+    check("an empty comparison value is caught",
+          any("compare against" in e for e in errors), errors)
+
+    no_days = dict(values, days=[])
+    _rebuilt, errors = ed.automation_from_widgets(no_days, actions, None, CATALOG)
+    check("a trigger with no days is caught", any("day" in e for e in errors), errors)
+
+    # What the editor produces must pass the engine's own validation.
+    rebuilt, errors = ed.automation_from_widgets(values, actions, "auto_one", CATALOG)
+    _validated, schema_errors = schema.validate_automation(rebuilt, CATALOG)
+    check("what the editor builds passes the engine's validation",
+          not errors and not schema_errors, schema_errors)
+
+
+def test_editor_groups():
+    section("editor: which rows are visible")
+    hidden = {"display": "none"}
+
+    groups = ed.trigger_groups("time_of_day", CATALOG, DEVICES)
+    check("a time trigger shows the clock and the days",
+          groups["time"] != hidden and groups["days"] != hidden
+          and groups["interval"] == hidden and groups["threshold"] == hidden)
+
+    groups = ed.trigger_groups("interval", CATALOG, DEVICES)
+    check("an interval trigger shows the interval and the days",
+          groups["interval"] != hidden and groups["days"] != hidden
+          and groups["time"] == hidden)
+
+    groups = ed.trigger_groups(ed.pair_value("nRF52_3", "Temperature"),
+                               CATALOG, DEVICES)
+    check("a numeric field shows the threshold row",
+          groups["threshold"] != hidden and groups["change"] == hidden)
+    check("the threshold row carries the unit", groups["unit"] == "°C",
+          groups["unit"])
+
+    groups = ed.trigger_groups(ed.pair_value("plug_1", "state"), CATALOG, DEVICES)
+    check("a switch field shows the state-change row",
+          groups["change"] != hidden and groups["threshold"] == hidden)
+    check("its value dropdown offers ON and OFF",
+          [o["value"] for o in groups["value_options"]] == ["ON", "OFF"],
+          groups["value_options"])
+    check("the 'coming from' dropdown offers 'anything' as well",
+          groups["from_options"][0]["label"] == "anything", groups["from_options"])
+
+    groups = ed.condition_groups("none", CATALOG, DEVICES)
+    check("no condition hides every condition row",
+          groups["device"] == hidden and groups["time"] == hidden
+          and groups["weekday"] == hidden)
+
+    groups = ed.condition_groups("time_range", CATALOG, DEVICES)
+    check("a time range shows only its own row",
+          groups["time"] != hidden and groups["device"] == hidden)
+
+    groups = ed.condition_groups(ed.pair_value("nRF52_3", "Temperature"),
+                                 CATALOG, DEVICES, current_op="==")
+    check("a numeric condition shows the number box, not the dropdown",
+          groups["num_style"] != hidden and groups["opt_style"] == hidden)
+    check("a numeric condition offers the ordered operators",
+          ">" in [o["value"] for o in groups["ops"]], groups["ops"])
+    check("the unit is shown next to the number", groups["unit"] == "°C")
+
+    groups = ed.condition_groups(ed.pair_value("plug_1", "state"),
+                                 CATALOG, DEVICES, current_op=">")
+    check("a switch condition shows the dropdown, not the number box",
+          groups["opt_style"] != hidden and groups["num_style"] == hidden)
+    check("ordered operators are not offered for a switch",
+          [o["value"] for o in groups["ops"]] == ["==", "!="], groups["ops"])
+    check("an operator that no longer applies is replaced",
+          groups["op"] == "==", groups["op"])
+
+    groups = ed.condition_groups(ed.pair_value("nRF52_3", "Temperature"),
+                                 CATALOG, DEVICES, current_op="<")
+    check("an operator that still applies is kept", groups["op"] == "<")
+
+    labels = [o["label"] for o in ed.editable_fields(DEVICES, CATALOG)]
+    check("the field dropdown is searchable by device name",
+          any("Living Room · Temperature" == label for label in labels), labels[:4])
+    check("the field dropdown offers every editable field",
+          len(labels) == sum(1 for fields in CATALOG.values()
+                             for kind in fields.values()
+                             if kind in ed.EDITABLE_KINDS), len(labels))
+
+
+def test_editor_action_rows():
+    section("editor: action slots")
+    styles, targets, commands = ed.action_rows([[["plug_1"], "on"]], 1)
+    check("one action shows one row",
+          styles[0]["display"] != "none" and styles[1]["display"] == "none")
+    check("the row carries its values",
+          targets[0] == ["plug_1"] and commands[0] == "on")
+    check("hidden rows are blank", targets[1] == [] and commands[1] is None)
+
+    rows = [[["plug_1"], "on"], [["plug_2"], "off"], [["plug_1"], "toggle"]]
+    shifted, count = ed.remove_action(rows, 1, 3)
+    check("removing a middle row shifts the rest up",
+          shifted[0] == [["plug_1"], "on"] and shifted[1] == [["plug_1"], "toggle"],
+          shifted[:3])
+    check("removing a row lowers the count", count == 2)
+
+    styles, targets, commands = ed.action_rows(shifted, count)
+    check("the freed slot is hidden and blank",
+          styles[2]["display"] == "none" and targets[2] == [])
+
+    _shifted, count = ed.remove_action(rows, 0, 1)
+    check("the last row cannot be removed entirely", count == 1)
+
+    styles, _t, _c = ed.action_rows([], 99)
+    check("the row count is capped at MAX_ACTIONS",
+          sum(1 for s in styles if s["display"] != "none") == ed.MAX_ACTIONS)
+
+
+def test_editor_chrome():
+    section("editor: title, errors, delete")
+    check("a new automation is titled as new",
+          ed.editor_title(None) == "New automation")
+    check("an existing automation is titled by name",
+          "Corner light at 11" in ed.editor_title(automation()))
+
+    children, style = ed.error_banner([])
+    check("no errors means no error box",
+          children == "" and style.get("display") == "none")
+    children, style = ed.error_banner(["Give the automation a name."])
+    check("one error is shown as a sentence", children.startswith("Give"))
+    check("errors are red", style.get("color") == "#c75450", style)
+    children, _ = ed.error_banner(["one", "two"])
+    check("several errors are shown as a list",
+          hasattr(children, "children") and len(children.children) == 2)
+
+    label, style = ed.delete_button(False, is_new=True)
+    check("a new automation has no delete button", style.get("display") == "none")
+    label, style = ed.delete_button(False, is_new=False)
+    check("an existing automation can be deleted", label == "Delete"
+          and style.get("display") != "none")
+    label, _style = ed.delete_button(True, is_new=False)
+    check("delete asks for a second click", "again" in label, label)
+
+
+def test_editor_preview():
+    section("editor: live readouts")
+
+    class FakeWorld:
+        def __init__(self, value, status="ok"):
+            self.value = value
+            self.status = status
+
+        def read(self, device, field, *a, **kw):
+            from app.automation.state import Reading
+            return Reading(self.value, time.time(), self.status, 1.0)
+
+        def describe(self, device, field, reading=None):
+            return f"{self.value} (1s ago)"
+
+        def now(self):
+            import datetime as dt
+            import pytz
+            return dt.datetime.now(pytz.timezone("Europe/Berlin"))
+
+    world = FakeWorld(21.4)
+    condition = {"kind": "device", "device": "nRF52_3", "field": "Temperature",
+                 "op": ">", "value": 24}
+    text, style = ed.preview_condition(world, condition, DEVICES)
+    check("the preview shows the live value", "21.4" in text, text)
+    check("the preview says the condition does not hold",
+          "does not hold" in text, text)
+
+    condition = dict(condition, op="<")
+    text, style = ed.preview_condition(world, condition, DEVICES)
+    check("the preview says when it does hold",
+          "condition holds right now" in text, text)
+    check("a holding condition is green", style.get("color") == "#34a866", style)
+
+    stale = FakeWorld(21.4, status="stale")
+    text, style = ed.preview_condition(stale, condition, DEVICES)
+    check("a stale value is called out, not silently used",
+          "cannot be used" in text, text)
+    check("a stale preview is amber", style.get("color") == "#e08a5a", style)
+
+    text, _ = ed.preview_threshold(world, "nRF52_3", "Temperature", "above", 24,
+                                   DEVICES)
+    check("a threshold preview says which side the value is on",
+          "below the threshold" in text, text)
+    text, _ = ed.preview_threshold(world, "nRF52_3", "Temperature", "above", 20,
+                                   DEVICES)
+    check("it warns when the trigger is already past its threshold",
+          "already above" in text and "next crossing" in text, text)
+
+    text, _ = ed.preview_condition(None, condition, DEVICES)
+    check("no world means no readout, not a crash", text == "", text)
+
+
 def main():
     print("Automations UI checks")
     for test in (test_card, test_meta_line, test_banners, test_structure,
-                 test_meta_callback, test_actions, test_layout):
+                 test_meta_callback, test_actions, test_layout,
+                 test_editor_roundtrip, test_editor_defaults,
+                 test_editor_validation, test_editor_groups,
+                 test_editor_action_rows, test_editor_chrome,
+                 test_editor_preview):
         test()
     failed = [name for name, ok, _ in RESULTS if not ok]
     print(f"\n{len(RESULTS) - len(failed)}/{len(RESULTS)} checks passed")

@@ -20,6 +20,13 @@ because neither existing source is sufficient on its own:
 
 No InfluxDB query is involved in evaluating an automation.
 
+The webservice builds a WorldState too, for the editor's live condition
+preview. It has the same Zigbee cache available, but no BLE readings pass
+through it, so it supplies a ``fallback_reader`` that fetches those from
+InfluxDB. That path is only ever used while the editor is open, and the reader
+is expected to do its own caching -- see
+:func:`app.automation.state.cached_reader`.
+
 Staleness
 ---------
 There is no single correct timeout, because the devices report in
@@ -69,6 +76,7 @@ logger = logging.getLogger(__name__)
 __all__ = [
     "OK", "STALE", "OFFLINE", "UNKNOWN", "Reading", "WorldState",
     "field_kind", "field_catalog", "default_max_age", "format_value",
+    "cached_reader",
     "selectable_fields", "bool_labels", "BOOL_LABELS", "DEFAULT_BOOL_LABELS",
 ]
 
@@ -228,11 +236,18 @@ class WorldState:
             updated straight off the MQTT thread with no queue in between, and
             it alone knows about availability.
         timezone (str): IANA name used for every time-of-day decision.
+        fallback_reader (callable): optional ``fn(node, field) -> (value,
+            timestamp)`` consulted only when neither cache has the field. This
+            is how the webservice reaches BLE values, which only exist in
+            InfluxDB from its point of view. It must be cheap to call
+            repeatedly; wrap it in :func:`cached_reader`.
     """
 
-    def __init__(self, device_config, zigbee_client=None, timezone="Europe/Berlin"):
+    def __init__(self, device_config, zigbee_client=None, timezone="Europe/Berlin",
+                 fallback_reader=None):
         self.device_config = device_config or {}
         self.zigbee_client = zigbee_client
+        self.fallback_reader = fallback_reader
         self.catalog = field_catalog(self.device_config)
         try:
             self.tz = pytz.timezone(timezone)
@@ -288,10 +303,16 @@ class WorldState:
             values = dict(self._values.get(node, {}))
             times = dict(self._times.get(node, {}))
         hit = _get_ci(values, field)
-        if hit is None:
-            return None, None
-        canonical, value = hit
-        return value, times.get(canonical)
+        if hit is not None:
+            canonical, value = hit
+            return value, times.get(canonical)
+
+        if self.fallback_reader is not None:
+            try:
+                return self.fallback_reader(node, field)
+            except Exception as e:
+                logger.debug(f"fallback reader failed for {node}.{field}: {e}")
+        return None, None
 
     def max_age_for(self, node, field):
         cfg = self.device_config.get(node) or {}
@@ -361,6 +382,39 @@ class WorldState:
         if reading.status == OFFLINE:
             return f"{shown} — device offline (last seen {age})"
         return f"{shown} — stale, last seen {age}"
+
+
+def cached_reader(reader, ttl=2.0):
+    """
+    Wrap a slow value reader in a short time-to-live cache.
+
+    The editor's preview asks for the same ``(device, field)`` every few
+    seconds, and the automations list may ask for several at once. Without a
+    cache that is one database query per question; with a two-second TTL it is
+    one per field per poll, which is well inside the freshness the preview
+    needs (the underlying sensors report every five seconds anyway).
+
+    Args:
+        reader (callable): ``fn(node, field) -> (value, timestamp)``.
+        ttl (float): seconds to reuse an answer, including a miss -- a device
+            with no data should not be queried on every single poll either.
+    """
+    cache = {}
+    lock = threading.Lock()
+
+    def read(node, field):
+        key = (node, field)
+        now = time.time()
+        with lock:
+            hit = cache.get(key)
+            if hit is not None and (now - hit[0]) < ttl:
+                return hit[1]
+        value = reader(node, field)
+        with lock:
+            cache[key] = (now, value)
+        return value
+
+    return read
 
 
 def _get_ci(mapping, field):

@@ -52,7 +52,7 @@ def _remotes(device_config):
             if c.get("role") == "remote" and c.get("enabled", True)]
 
 
-def get_layout(device_config, automation_store=None):
+def get_layout(device_config, automation_store=None, catalog=None):
     """
     The Actuators tab: actuator cards, the remotes panel, and automations.
 
@@ -60,6 +60,8 @@ def get_layout(device_config, automation_store=None):
         automation_store (AutomationStore): passed through to the automations
             section. When it is None the section still renders and explains
             that no store is configured, rather than disappearing silently.
+        catalog (dict): device fields and their kinds, for the editor's
+            dropdowns. Derived from device_config when omitted.
     """
     actuators = _actuators(device_config)
     remotes = _remotes(device_config)
@@ -73,7 +75,8 @@ def get_layout(device_config, automation_store=None):
                     "config/devices.json with \"role\": \"actuator\" — see manual/DEVICE_SETUP.md.",
                     style={"color": "#888", "fontStyle": "italic", "textAlign": "center"},
                 ),
-                automations.get_layout(device_config, automation_store),
+                automations.get_layout(device_config, automation_store,
+                                       catalog=catalog),
             ]
         )
 
@@ -120,14 +123,16 @@ def get_layout(device_config, automation_store=None):
             html.Div(id="remotes-panel"),
         ]
 
-    children.append(automations.get_layout(device_config, automation_store))
+    children.append(automations.get_layout(device_config, automation_store,
+                                           catalog=catalog))
 
     return html.Div(children)
 
 
 def register_actuators_callbacks(app, zigbee_client, device_config,
                                  timezone_str="Europe/Berlin",
-                                 automation_store=None):
+                                 automation_store=None, catalog=None,
+                                 world=None):
     local_tz = pytz.timezone(timezone_str)
 
     # The automations section is part of this tab, so its callbacks are
@@ -135,6 +140,7 @@ def register_actuators_callbacks(app, zigbee_client, device_config,
     automations.register_automations_callbacks(
         app, automation_store, device_config=device_config,
         zigbee_client=zigbee_client, timezone_str=timezone_str,
+        catalog=catalog, world=world,
     )
 
     # ------------------------------------------------------------------ #
