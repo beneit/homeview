@@ -80,9 +80,17 @@ UNIT_DISPLAY = {
     "count": "", "lqi": "", "12BitADC": "",
 }
 
-# device_class -> labels for a boolean field. A contact sensor reports true
-# when the magnet is near, i.e. when the window is shut, so "false" on its own
-# is actively misleading.
+# device_class -> default labels for a boolean field. "false" on its own is
+# actively misleading for a window sensor, so it is worth naming the states --
+# but the default is only a convention. Zigbee2MQTT reports contact: true when
+# the magnet is near, which is *usually* a shut window; whether that is true of
+# a particular sensor depends on where the magnet was mounted. A device whose
+# polarity is the other way round overrides this in devices.json::
+#
+#     "value_labels": {"contact": {"true": "open", "false": "closed"}}
+#
+# which fixes the labels everywhere at once: the editor's dropdown, the
+# summaries, and the engine's log lines.
 BOOL_LABELS = {
     "contact": {True: "closed", False: "open"},
 }
@@ -166,14 +174,23 @@ def coerce_onoff(value):
 
 
 def coerce_bool(value):
-    """Normalise anything boolean-like to a real bool, else None."""
+    """
+    Normalise anything boolean-like to a real bool, else None.
+
+    Deliberately does *not* accept "open"/"closed". Which boolean a contact
+    sensor reports for an open window depends on the device and on how its
+    magnet is mounted, so treating those words as aliases for true/false would
+    bake a guess about the hardware into the parser. The words belong in
+    ``value_labels`` (see :func:`app.automation.state.bool_labels`), which is
+    per device and can be corrected without touching code.
+    """
     if isinstance(value, bool):
         return value
     if isinstance(value, str):
         text = value.strip().lower()
-        if text in ("true", "yes", "open", "1"):
+        if text in ("true", "yes", "1"):
             return True
-        if text in ("false", "no", "closed", "0"):
+        if text in ("false", "no", "0"):
             return False
     return None
 
@@ -668,9 +685,27 @@ def display_unit(unit):
     return UNIT_DISPLAY.get(unit, unit)
 
 
-def bool_labels(device_cfg):
-    """Labels for a boolean field, chosen by the device's device_class."""
-    return BOOL_LABELS.get((device_cfg or {}).get("device_class"), DEFAULT_BOOL_LABELS)
+def bool_labels(device_cfg, field=None):
+    """
+    Labels for a boolean field: the device's own override, else its class's
+    default, else plain true/false.
+
+    Args:
+        device_cfg (dict): the device's devices.json entry.
+        field (str): the field being labelled. A device may override one field
+            and leave others alone.
+    """
+    cfg = device_cfg or {}
+    overrides = cfg.get("value_labels") or {}
+    override = overrides.get(field) if field else None
+    if isinstance(override, dict):
+        labels = dict(DEFAULT_BOOL_LABELS)
+        for key, label in override.items():
+            coerced = coerce_bool(key)
+            if coerced is not None and isinstance(label, str):
+                labels[coerced] = label
+        return labels
+    return BOOL_LABELS.get(cfg.get("device_class"), DEFAULT_BOOL_LABELS)
 
 
 def _display(device_config, key, field=None):
@@ -706,8 +741,8 @@ def _unit_of(device_config, device, field):
     return display_unit((cfg.get("measurements") or {}).get(field, ""))
 
 
-def _labels_of(device_config, device):
-    return bool_labels((device_config or {}).get(device) or {})
+def _labels_of(device_config, device, field=None):
+    return bool_labels((device_config or {}).get(device) or {}, field)
 
 
 def describe_trigger(trigger, device_config=None):
@@ -727,7 +762,8 @@ def describe_trigger(trigger, device_config=None):
         return f"Every {span}{_day_phrase(trigger.get('days'))}"
     if kind == "state_change":
         where = _display(device_config, trigger.get("device"), trigger.get("field"))
-        labels = _labels_of(device_config, trigger.get("device"))
+        labels = _labels_of(device_config, trigger.get("device"),
+                            trigger.get("field"))
         to = _value_phrase(trigger.get("to"), labels=labels)
         if trigger.get("from") is not None:
             return (f"When {where} goes "
@@ -751,7 +787,8 @@ def describe_condition(condition, device_config=None):
         op = condition.get("op", "==")
         word = {"==": "is", "!=": "is not", ">": "is above",
                 "<": "is below", ">=": "is at least", "<=": "is at most"}.get(op, op)
-        labels = _labels_of(device_config, condition.get("device"))
+        labels = _labels_of(device_config, condition.get("device"),
+                            condition.get("field"))
         return f"{where} {word} {_value_phrase(condition.get('value'), unit, labels)}"
     if kind == "time_range":
         return f"time is between {condition.get('after')} and {condition.get('before')}"

@@ -222,6 +222,57 @@ def test_schema():
 # ---------------------------------------------------------------------- #
 #  Letter case                                                           #
 # ---------------------------------------------------------------------- #
+def test_bool_labels():
+    section("boolean labels")
+    contact = {"name": "Window", "device_class": "contact",
+               "measurements": {"contact": "bool"}}
+    labels = schema.bool_labels(contact, "contact")
+    check("a contact sensor labels its states by convention",
+          labels == {True: "closed", False: "open"}, labels)
+
+    flipped = dict(contact,
+                   value_labels={"contact": {"true": "open", "false": "closed"}})
+    labels = schema.bool_labels(flipped, "contact")
+    check("a device can override the polarity",
+          labels == {True: "open", False: "closed"}, labels)
+    check("a field with no override falls back to the class convention",
+          schema.bool_labels(flipped, "other") == {True: "closed", False: "open"},
+          schema.bool_labels(flipped, "other"))
+    check("a device with neither gets plain true/false",
+          schema.bool_labels({"measurements": {"x": "bool"}}, "x")
+          == {True: "true", False: "false"})
+    partial = dict(contact, value_labels={"contact": {"true": "ajar"}})
+    check("a half-given override keeps the default for the other side",
+          schema.bool_labels(partial, "contact")
+          == {True: "ajar", False: "false"},
+          schema.bool_labels(partial, "contact"))
+
+    check("the summary follows the override",
+          "becomes open" in schema.describe_trigger(
+              {"kind": "state_change", "device": "w", "field": "contact",
+               "to": True}, {"w": flipped}),
+          schema.describe_trigger({"kind": "state_change", "device": "w",
+                                   "field": "contact", "to": True},
+                                  {"w": flipped}))
+
+    # "open"/"closed" must not be parsed as booleans: which one a sensor
+    # reports depends on how it is mounted, so accepting them would guess.
+    check("'open' is not accepted as a boolean",
+          schema.coerce_bool("open") is None)
+    check("'closed' is not accepted as a boolean",
+          schema.coerce_bool("closed") is None)
+    for text, expected in (("true", True), ("TRUE", True), ("1", True),
+                           ("false", False), ("no", False), ("0", False)):
+        check(f"{text!r} still parses as {expected}",
+              schema.coerce_bool(text) is expected)
+
+    _auto, errors = schema.validate_automation(automation(conditions=[
+        {"kind": "device", "device": "aqara_door_1", "field": "contact",
+         "op": "==", "value": "open"}]), CATALOG)
+    check("a hand-written \"open\" is rejected rather than guessed",
+          any("true or false" in e for e in errors), errors)
+
+
 def test_case_insensitivity():
     section("letter case")
     errs = schema._Errors("x")
@@ -316,6 +367,33 @@ def test_store():
         check("a rejected upsert changes nothing", len(handle.snapshot()) == 2)
         handle.toggle_enabled(original["id"])
         check("toggle persists", handle.get(original["id"])["enabled"] is False)
+
+        # Order in the file is the display order; moving rewrites the file.
+        store.save([schema.require_valid(automation(id=f"auto_{i}", name=f"A{i}"),
+                                         CATALOG) for i in range(3)], path)
+        handle = store.AutomationStore(path, DEVICES, CATALOG)
+        ids = lambda: [a["id"] for a in store.load(path, CATALOG)[0]]
+        moved, errors = handle.move("auto_2", -1)
+        check("moving up reorders the file",
+              ids() == ["auto_0", "auto_2", "auto_1"], ids())
+        check("the moved automation is returned",
+              moved and moved["id"] == "auto_2", errors)
+        handle.move("auto_2", 1)
+        check("moving down reorders the file",
+              ids() == ["auto_0", "auto_1", "auto_2"], ids())
+        moved, errors = handle.move("auto_0", -1)
+        check("moving past the top does nothing and is not an error",
+              moved is None and not errors and ids() == ["auto_0", "auto_1", "auto_2"],
+              f"{moved} {errors} {ids()}")
+        moved, errors = handle.move("auto_2", 1)
+        check("moving past the bottom does nothing and is not an error",
+              moved is None and not errors, f"{moved} {errors}")
+        _moved, errors = handle.move("auto_nope", -1)
+        check("moving an automation that does not exist is reported",
+              bool(errors), errors)
+        check("moving does not change the automations themselves",
+              all(a["name"] == f"A{i}" for i, a in enumerate(handle.snapshot())),
+              handle.snapshot())
 
 
 # ---------------------------------------------------------------------- #
@@ -722,7 +800,8 @@ def test_status_file():
 # ---------------------------------------------------------------------- #
 def main():
     print("Automation engine checks")
-    for test in (test_schema, test_case_insensitivity, test_store, test_time_of_day, test_missed_window,
+    for test in (test_schema, test_bool_labels, test_case_insensitivity,
+                 test_store, test_time_of_day, test_missed_window,
                  test_days_filter, test_interval, test_state_change, test_threshold,
                  test_conditions, test_time_conditions, test_hot_reload,
                  test_cooldown, test_multi_action, test_status_file):

@@ -188,8 +188,55 @@ case-insensitively as well, so `temperature` and `Temperature` both work.
 
 Any field a device lists under `measurements`, plus the ones `recorder.py`
 derives: `DewPoint` and `AbsoluteHumidity` on temperature+humidity sensors, and
-`state_on` (1.0/0.0) on anything with a `state`. Field names match
-case-insensitively, so `temperature` and `Temperature` both work.
+`state_on` on anything with a `state`. Field names match case-insensitively, so
+`temperature` and `Temperature` both work.
+
+**`state_on` is not a second switch.** A plug reports `state` as the string
+`"ON"` or `"OFF"`, which InfluxDB cannot integrate, so `recorder.py` stores a
+`1.0`/`0.0` twin beside it — that is what makes "how many hours was this plug
+on today" an ordinary query. For an automation it says nothing `state` does
+not: use `state == "ON"`. The editor labels it accordingly so the two are not
+easy to confuse.
+
+### Which boolean means "open"?
+
+A contact sensor reports a boolean, and which one means an open window depends
+on the device and on where its magnet was mounted. Zigbee2MQTT's convention is
+`contact: true` when the magnet is near, i.e. a *shut* window — but that is
+only a convention, and getting it backwards means your automation fires at
+exactly the wrong moment.
+
+So the labels are per device, in `devices.json`:
+
+```json
+"aqara_door_1": {
+  "device_class": "contact",
+  "value_labels": { "contact": { "true": "open", "false": "closed" } },
+  ...
+}
+```
+
+Without that block, a `contact`-class device uses the convention above. The
+override changes the labels everywhere at once: the editor's dropdown, the
+summaries on the cards, and the engine's log lines.
+
+**To check which way round a sensor is**, open the editor, pick that sensor's
+`contact` field, and read the line underneath while you open the window:
+
+```
+currently open (contact = true, 2s ago)
+```
+
+The raw value is shown next to the label precisely so this is a five-second
+check rather than an inference from a trigger that fired at the wrong time.
+Note that the labels are presentation only — the file always stores `true` or
+`false`, so flipping them does not change what an existing automation does, it
+changes how it is described. An automation that was fixed up under the wrong
+labels needs its value re-picked once.
+
+Because of this, `"open"` and `"closed"` are **not** accepted as boolean values
+in the file itself; only `true` and `false` are. Writing `"value": "open"` is
+rejected with an error rather than guessed at.
 
 ---
 
@@ -240,6 +287,11 @@ condition. It is there for checking that the actions do what you meant while
 you are setting them up. It does not involve the engine at all (an action is
 just a Zigbee command, and the webservice has its own connection), and it
 does not disturb the engine's schedule.
+
+**The arrows** on the left of each card move it up or down. The order in the
+file is the display order — there is no separate sort key — and order has no
+effect on behaviour: the engine evaluates every automation on every tick
+regardless. The arrows are disabled at the ends of the list.
 
 **The third line** is what the engine reported. A skip more recent than the
 last fire replaces it, in amber, with the reason:

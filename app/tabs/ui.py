@@ -94,6 +94,24 @@ BTN_SUBTLE_DISABLED = BTN_SUBTLE | {
     "cursor": "not-allowed",
 }
 
+# A small square button for the reorder arrows, stacked two high so the pair
+# takes no more width than one of the other card buttons.
+BTN_ARROW = {
+    "padding": "0 6px",
+    "lineHeight": "1.1",
+    "fontSize": "0.7em",
+    "backgroundColor": "transparent",
+    "border": "1px solid #3a3a3a",
+    "borderRadius": "4px",
+    "color": COLOR_MUTED,
+    "cursor": "pointer",
+}
+BTN_ARROW_DISABLED = BTN_ARROW | {
+    "border": "1px solid #262626",
+    "color": "#3a3a3a",
+    "cursor": "default",
+}
+
 # Banner shown above a list when something is wrong with the whole section.
 BANNER_HIDDEN = {"display": "none"}
 BANNER_WARN = {

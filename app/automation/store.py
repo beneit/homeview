@@ -257,6 +257,34 @@ class AutomationStore:
                 return None, [f"no automation with id {auto_id!r}"]
             return self._commit(updated, target)
 
+    def move(self, auto_id, offset):
+        """
+        Move an automation up or down in the file.
+
+        The order in the file *is* the display order -- there is no separate
+        sort key to keep in sync, and a hand-edited file reorders itself by
+        being hand-edited. Order has no effect on behaviour: the engine
+        evaluates every automation on every tick regardless.
+
+        Args:
+            offset (int): -1 for one place earlier, +1 for one place later.
+
+        Returns:
+            tuple: ``(automation_or_None, [errors])``. Moving past either end
+            is not an error, it simply does nothing.
+        """
+        with self._lock:
+            index = next((i for i, a in enumerate(self._automations)
+                          if a["id"] == auto_id), None)
+            if index is None:
+                return None, [f"no automation with id {auto_id!r}"]
+            target = index + int(offset)
+            if not (0 <= target < len(self._automations)):
+                return None, []
+            updated = list(self._automations)
+            updated.insert(target, updated.pop(index))
+            return self._commit(updated, updated[target])
+
     def toggle_enabled(self, auto_id):
         automation = self.get(auto_id)
         if automation is None:

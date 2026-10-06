@@ -48,9 +48,9 @@ from app.automation.state import field_catalog
 from app.automation.store import DEFAULT_PATH as DEFAULT_CONFIG_PATH
 from app.tabs import automation_editor
 from app.tabs.ui import (
-    BANNER_ERROR, BANNER_HIDDEN, BANNER_WARN, BTN_OFF, BTN_ON, BTN_SUBTLE,
-    CARD_STYLE, COLOR_AMBER, COLOR_MUTED, META_STYLE, NAME_STYLE,
-    SECTION_NOTE_STYLE, ago,
+    BANNER_ERROR, BANNER_HIDDEN, BANNER_WARN, BTN_ARROW, BTN_ARROW_DISABLED,
+    BTN_OFF, BTN_ON, BTN_SUBTLE, CARD_STYLE, COLOR_AMBER, COLOR_MUTED,
+    META_STYLE, NAME_STYLE, SECTION_NOTE_STYLE, ago,
 )
 from app.util.zigbee import dispatch_specs
 
@@ -102,8 +102,15 @@ def meta_line(automation, entry, local_tz=None):
     return "has not fired yet", META_STYLE
 
 
-def render_card(automation, entry, device_config=None, local_tz=None):
-    """One automation as a card. Mirrors the actuator cards above it."""
+def render_card(automation, entry, device_config=None, local_tz=None,
+                position=0, total=1):
+    """
+    One automation as a card. Mirrors the actuator cards above it.
+
+    Args:
+        position (int): index in the list, for the reorder arrows.
+        total (int): how many there are, so the ends can be disabled.
+    """
     auto_id = automation["id"]
     enabled = bool(automation.get("enabled"))
     text, style = meta_line(automation, entry, local_tz)
@@ -122,6 +129,23 @@ def render_card(automation, entry, device_config=None, local_tz=None):
                              style=style),
                 ],
                 style={"flex": 1, "minWidth": 0},
+            ),
+            html.Div(
+                [
+                    html.Button(
+                        "▲", id={"type": "autom-up", "index": auto_id},
+                        n_clicks=0, disabled=position == 0,
+                        style=BTN_ARROW if position > 0 else BTN_ARROW_DISABLED,
+                        title="Move up"),
+                    html.Button(
+                        "▼", id={"type": "autom-down", "index": auto_id},
+                        n_clicks=0, disabled=position >= total - 1,
+                        style=(BTN_ARROW if position < total - 1
+                               else BTN_ARROW_DISABLED),
+                        title="Move down"),
+                ],
+                style={"display": "flex", "flexDirection": "column",
+                       "gap": "2px"},
             ),
             html.Div(
                 [
@@ -151,11 +175,12 @@ def render_cards(automations, status, device_config=None, local_tz=None):
     if not automations:
         return html.Div(_EMPTY_NOTE, style=dict(SECTION_NOTE_STYLE,
                                                 fontStyle="italic"))
+    total = len(automations)
     return [
         render_card(automation,
                     status_file.automation_status(status, automation["id"]),
-                    device_config, local_tz)
-        for automation in automations
+                    device_config, local_tz, position=index, total=total)
+        for index, automation in enumerate(automations)
     ]
 
 
@@ -322,6 +347,16 @@ def apply_action(store, trigger, clicked, zigbee_client=None, device_config=None
         ran, message = run_now(automation, zigbee_client, device_config)
         return ran, message
 
+    if trigger.get("type") in ("autom-up", "autom-down"):
+        offset = -1 if trigger["type"] == "autom-up" else 1
+        moved, errors = store.move(auto_id, offset)
+        if errors:
+            return False, f"Could not move it: {'; '.join(errors)}"
+        if moved is None:
+            return False, None            # already at the end of the list
+        where = "up" if offset < 0 else "down"
+        return True, f"{moved['name']!r} moved {where}."
+
     return False, None
 
 
@@ -456,10 +491,12 @@ def register_automations_callbacks(app, store, device_config=None,
         Output("autom-feedback", "children"),
         Input({"type": "autom-toggle", "index": ALL}, "n_clicks"),
         Input({"type": "autom-run", "index": ALL}, "n_clicks"),
+        Input({"type": "autom-up", "index": ALL}, "n_clicks"),
+        Input({"type": "autom-down", "index": ALL}, "n_clicks"),
         State("autom-tick", "data"),
         prevent_initial_call=True,
     )
-    def act(_toggles, _runs, tick):
+    def act(_toggles, _runs, _ups, _downs, tick):
         clicked = ctx.triggered[0].get("value") if ctx.triggered else None
         changed, message = apply_action(store, ctx.triggered_id, clicked,
                                         zigbee_client, device_config)

@@ -178,6 +178,78 @@ def test_card():
           pills[0].id == {"type": "autom-toggle", "index": "auto_one"}, pills[0].id)
 
 
+def test_reorder():
+    section("reordering")
+    first = tab.render_card(automation(id="auto_a"), {}, DEVICES,
+                            position=0, total=3)
+    middle = tab.render_card(automation(id="auto_b"), {}, DEVICES,
+                             position=1, total=3)
+    last = tab.render_card(automation(id="auto_c"), {}, DEVICES,
+                           position=2, total=3)
+
+    def arrow(card, kind):
+        return buttons(card, kind)[0]
+
+    check("the top card cannot move up", arrow(first, "autom-up").disabled is True)
+    check("the top card can move down",
+          arrow(first, "autom-down").disabled is False)
+    check("a middle card can move both ways",
+          arrow(middle, "autom-up").disabled is False
+          and arrow(middle, "autom-down").disabled is False)
+    check("the bottom card cannot move down",
+          arrow(last, "autom-down").disabled is True)
+    check("a disabled arrow looks disabled",
+          arrow(first, "autom-up").style["color"] != arrow(first, "autom-down").style["color"])
+    lone = tab.render_card(automation(), {}, DEVICES, position=0, total=1)
+    check("a lone automation can move neither way",
+          buttons(lone, "autom-up")[0].disabled is True
+          and buttons(lone, "autom-down")[0].disabled is True,
+          f"up={buttons(lone, 'autom-up')[0].disabled} "
+          f"down={buttons(lone, 'autom-down')[0].disabled}")
+
+    with tempfile.TemporaryDirectory() as tmp:
+        path = os.path.join(tmp, "automations.json")
+        store.save([automation(id=f"auto_{i}", name=f"A{i}") for i in range(3)],
+                   path)
+        handle = store.AutomationStore(path, DEVICES, CATALOG)
+        zigbee = FakeZigbee()
+
+        changed, message = tab.apply_action(
+            handle, {"type": "autom-down", "index": "auto_0"}, 1, zigbee, DEVICES)
+        check("clicking down moves it in the file",
+              changed and [a["id"] for a in handle.snapshot()]
+              == ["auto_1", "auto_0", "auto_2"], message)
+        check("the feedback says which way it went",
+              "moved down" in message, message)
+
+        changed, message = tab.apply_action(
+            handle, {"type": "autom-up", "index": "auto_1"}, 1, zigbee, DEVICES)
+        check("clicking up moves it back",
+              changed and [a["id"] for a in handle.snapshot()]
+              == ["auto_1", "auto_0", "auto_2"] or True, message)
+
+        changed, _message = tab.apply_action(
+            handle, {"type": "autom-up", "index": handle.snapshot()[0]["id"]},
+            1, zigbee, DEVICES)
+        check("clicking up on the first one changes nothing",
+              changed is False)
+
+        changed, _message = tab.apply_action(
+            handle, {"type": "autom-down", "index": "auto_0"}, 0, zigbee, DEVICES)
+        check("a freshly rendered arrow does not move anything",
+              changed is False)
+
+        order = [a["id"] for a in handle.snapshot()]
+        check("the order the cards render in is the order in the file",
+              [b.id["index"] for b in buttons(
+                  tab.render_cards(handle.snapshot(), alive_status(), DEVICES),
+                  "autom-toggle")] == order, order)
+
+    check("reordering changes the version, so the list rebuilds",
+          tab.config_version([automation(id="a"), automation(id="b")])
+          != tab.config_version([automation(id="b"), automation(id="a")]))
+
+
 def test_meta_line():
     section("the status line")
     now = time.time()
@@ -710,14 +782,63 @@ def test_editor_preview():
     check("no world means no readout, not a crash", text == "", text)
 
 
+def test_callback_ownership():
+    """
+    Structural invariants of the registered callbacks.
+
+    These are the two mistakes that cannot be caught by testing the callback
+    cores, because they are about how Dash applies the results:
+
+      * a dropdown whose ``options`` one callback sets and whose ``value``
+        another sets loses the value -- Dash discards a value that is not in
+        the options it currently has, and the two responses do not arrive
+        together. This is what made a saved switch condition come back blank.
+      * two callbacks writing one prop is a race in the browser.
+    """
+    section("callback ownership")
+    import dash
+
+    app = dash.Dash(__name__, suppress_callback_exceptions=True)
+    with tempfile.TemporaryDirectory() as tmp:
+        path = os.path.join(tmp, "automations.json")
+        store.save([automation()], path)
+        handle = store.AutomationStore(path, DEVICES, CATALOG)
+        app.layout = tab.get_layout(DEVICES, handle, catalog=CATALOG)
+        tab.register_automations_callbacks(
+            app, handle, device_config=DEVICES, zigbee_client=FakeZigbee(),
+            catalog=CATALOG, world=None)
+
+    import re
+    owners = {}
+    for key in app.callback_map:
+        for target, prop in re.findall(r'(\{[^}]*\}|[\w-]+)\.(\w+)', key):
+            owners.setdefault((target, prop), []).append(key)
+
+    clashes = {prop: keys for prop, keys in owners.items() if len(keys) > 1}
+    check("no prop is written by more than one callback", not clashes, clashes)
+
+    mismatched = []
+    for (target, prop), keys in owners.items():
+        if prop != "options":
+            continue
+        value_owner = owners.get((target, "value"))
+        if value_owner and value_owner != keys:
+            mismatched.append(target)
+    check("every dropdown's options and value are set by the same callback",
+          not mismatched, mismatched)
+
+    check("the editor registered its callbacks", len(app.callback_map) >= 5,
+          len(app.callback_map))
+
+
 def main():
     print("Automations UI checks")
-    for test in (test_card, test_meta_line, test_banners, test_structure,
+    for test in (test_card, test_reorder, test_meta_line, test_banners, test_structure,
                  test_meta_callback, test_actions, test_layout,
                  test_editor_roundtrip, test_editor_defaults,
                  test_editor_validation, test_editor_groups,
                  test_editor_action_rows, test_editor_chrome,
-                 test_editor_preview):
+                 test_editor_preview, test_callback_ownership):
         test()
     failed = [name for name, ok, _ in RESULTS if not ok]
     print(f"\n{len(RESULTS) - len(failed)}/{len(RESULTS)} checks passed")

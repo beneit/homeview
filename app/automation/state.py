@@ -78,6 +78,7 @@ __all__ = [
     "field_kind", "field_catalog", "default_max_age", "format_value",
     "cached_reader",
     "selectable_fields", "bool_labels", "BOOL_LABELS", "DEFAULT_BOOL_LABELS",
+    "FIELD_NOTES",
 ]
 
 # Value statuses, in order of increasing usability.
@@ -119,6 +120,16 @@ _POLLED_INTERVAL_FACTOR = 10
 # Derived fields recorder.py computes and stores but devices.json does not list.
 _DERIVED_TEMP_HUMIDITY = ("DewPoint", "AbsoluteHumidity")
 _DERIVED_SWITCH = ("state_on",)
+
+# A note appended to a field's label where the name alone invites a wrong
+# guess. state_on exists because "ON"/"OFF" is a string: InfluxDB cannot
+# integrate it, so recorder.py stores a 1.0/0.0 twin and "how many hours was
+# this plug on today" becomes an ordinary query. For an automation it is
+# redundant -- state == "ON" says the same thing more plainly -- so the label
+# says what it is rather than leaving two identical-looking choices.
+FIELD_NOTES = {
+    "state_on": "0/1 twin of state, for plotting",
+}
 
 # BOOL_LABELS / DEFAULT_BOOL_LABELS / bool_labels() are defined in schema.py
 # and re-exported here, since this is the module the UI asks about devices.
@@ -189,7 +200,7 @@ def format_value(device_config, node, field, value):
     unit = (cfg.get("measurements") or {}).get(field, "")
     kind = field_kind(unit) if unit else None
     if isinstance(value, bool):
-        return bool_labels(cfg)[value]
+        return bool_labels(cfg, field)[value]
     if kind == KIND_NUMBER and isinstance(value, (int, float)):
         return f"{value:g} {display_unit(unit)}".strip()
     return str(value)
@@ -208,15 +219,23 @@ def selectable_fields(device_config, catalog=None, include_events=False):
     out = []
     for node, fields in catalog.items():
         cfg = (device_config or {}).get(node) or {}
+        measurements = cfg.get("measurements") or {}
         for field, kind in fields.items():
             if kind == KIND_EVENT and not include_events:
                 continue
+            label = f"{cfg.get('name', node)} · {field}"
+            note = FIELD_NOTES.get(field)
+            if note:
+                label = f"{label}  ({note})"
             out.append({
                 "device": node,
                 "field": field,
                 "kind": kind,
-                "label": f"{cfg.get('name', node)} · {field}",
+                "label": label,
                 "role": cfg.get("role", "sensor"),
+                # True for a field recorder.py computes rather than one the
+                # device reports; devices.json does not list these.
+                "derived": field not in measurements,
             })
     out.sort(key=lambda item: (item["label"].lower(), item["field"].lower()))
     return out
@@ -371,17 +390,29 @@ class WorldState:
         return self.tz.localize(naive_dt)
 
     def describe(self, node, field, reading=None):
-        """'21.4 °C (3s ago)' / '⚠ stale, last seen 14m ago' / 'unknown'."""
+        """
+        '21.4 °C (3s ago)' / 'closed (contact = true, 3s ago)' / 'no value yet'.
+
+        A boolean is shown with its raw value as well as its label, because a
+        label like "closed" is only a convention about which way the sensor is
+        mounted (see :func:`bool_labels`). Printing both means the polarity can
+        be checked by opening the window and reading this line, rather than
+        inferred from a trigger that fires at the wrong moment.
+        """
         reading = self.read(node, field) if reading is None else reading
         if reading.status == UNKNOWN:
             return "no value yet"
         shown = format_value(self.device_config, node, field, reading.value)
+        raw = (f"{field} = {str(reading.value).lower()}"
+               if isinstance(reading.value, bool) else "")
         age = _age_phrase(reading.age)
+
         if reading.status == OK:
-            return f"{shown} ({age})"
+            return f"{shown} ({raw}, {age})" if raw else f"{shown} ({age})"
+        suffix = f" ({raw})" if raw else ""
         if reading.status == OFFLINE:
-            return f"{shown} — device offline (last seen {age})"
-        return f"{shown} — stale, last seen {age}"
+            return f"{shown}{suffix} — device offline (last seen {age})"
+        return f"{shown}{suffix} — stale, last seen {age}"
 
 
 def cached_reader(reader, ttl=2.0):

@@ -49,6 +49,7 @@ promises and what the engine does cannot drift apart.
 """
 
 import logging
+import time
 
 from dash import ALL, Input, Output, State, ctx, dcc, html, no_update
 
@@ -144,20 +145,26 @@ WIDGET_IDS = (
 )
 WIDGET_KEYS = tuple(key for _id, key in WIDGET_IDS)
 
-# The condition's operator list depends on the chosen field (== / != only, for a
-# switch), so ``adapt_condition`` owns that dropdown's value: it is the callback
-# that knows which operators are legal. The controller therefore cannot write it
-# directly -- two callbacks writing one prop is a race in the browser, and
-# whether Dash even allows it has changed between versions -- so it publishes
-# the value it wants through a store that ``adapt_condition`` reads.
-ADAPTER_OWNED = ("cond_op",)
+# Whichever callback sets a dropdown's ``options`` must also set its ``value``.
+# A Dash dropdown discards a value that is not among its current options, so
+# loading an automation by writing the value from one callback while the
+# options still come from another loses it: the value lands first, against the
+# previous (often empty) option list, and is dropped before the options
+# arrive. That is what made a saved "TV state is ON" condition come back blank.
+#
+# So the four dropdowns whose options depend on the chosen field are owned
+# entirely by the adapters below, and the controller asks for a value by
+# publishing it to a store the adapter reads -- which also avoids two callbacks
+# writing one prop, a browser-side race whose legality has changed between
+# Dash versions.
+ADAPTER_OWNED = ("cond_op", "cond_opt", "to", "from_")
 OUTPUT_KEYS = tuple(key for key in WIDGET_KEYS if key not in ADAPTER_OWNED)
 
 # The controller's non-widget outputs, named so the four response shapes below
 # cannot drift out of positional agreement with the callback signature.
 CONTROL_KEYS = ("style", "title", "errors", "errors_style", "id", "actions",
                 "armed", "delete_label", "delete_style", "saved",
-                "cond_op_wanted")
+                "trig_wanted", "cond_wanted")
 
 _ROW_STYLE = {"display": "flex", "alignItems": "center", "gap": "10px",
               "marginBottom": "8px", "flexWrap": "wrap"}
@@ -222,7 +229,7 @@ def value_options(device_config, device, field, kind):
     if kind == KIND_ONOFF:
         return [{"label": "ON", "value": "ON"}, {"label": "OFF", "value": "OFF"}]
     if kind == KIND_BOOL:
-        labels = bool_labels((device_config or {}).get(device) or {})
+        labels = bool_labels((device_config or {}).get(device) or {}, field)
         return [{"label": labels[True], "value": "true"},
                 {"label": labels[False], "value": "false"}]
     return []
@@ -617,7 +624,8 @@ def get_layout(device_config=None, catalog=None):
             dcc.Store(id="autom-ed-actions", data=[]),
             dcc.Store(id="autom-ed-nactions", data=1),
             dcc.Store(id="autom-ed-armed", data=0),
-            dcc.Store(id="autom-ed-cond-op-wanted"),
+            dcc.Store(id="autom-ed-trig-wanted"),
+            dcc.Store(id="autom-ed-cond-wanted"),
             dcc.Store(id="autom-saved", data=0),
 
             html.Div(id="autom-ed-title",
@@ -847,6 +855,18 @@ def condition_groups(cond_what, catalog=None, device_config=None, current_op=Non
     }
 
 
+def keep_if_offered(value, options):
+    """
+    Keep a dropdown value only if the new option list still offers it.
+
+    Switching a condition from a temperature to a window must not leave "ON"
+    behind in the value box; switching between two switches should keep it.
+    """
+    if value is None or value == "":
+        return None
+    return value if any(option["value"] == value for option in options) else None
+
+
 def action_rows(actions, count):
     """
     Styles and values for the fixed action slots.
@@ -954,7 +974,8 @@ def register_editor_callbacks(app, store, device_config=None, catalog=None,
         Output("autom-ed-delete", "children"),
         Output("autom-ed-delete", "style"),
         Output("autom-saved", "data"),
-        Output("autom-ed-cond-op-wanted", "data"),
+        Output("autom-ed-trig-wanted", "data"),
+        Output("autom-ed-cond-wanted", "data"),
         *value_outputs,
         Input("autom-new", "n_clicks"),
         Input({"type": "autom-edit", "index": ALL}, "n_clicks"),
@@ -1045,7 +1066,12 @@ def register_editor_callbacks(app, store, device_config=None, catalog=None,
             "errors": "", "errors_style": BANNER_HIDDEN,
             "id": (automation or {}).get("id"), "actions": actions, "armed": 0,
             "delete_label": label, "delete_style": style, "saved": saved,
-            "cond_op_wanted": {"op": values["cond_op"], "n": (saved or 0) + 1},
+            # The nonce makes re-opening the same automation a change the
+            # adapters notice; without it Dash would see identical data.
+            "trig_wanted": {"to": values["to"], "from": values["from_"],
+                            "n": time.monotonic()},
+            "cond_wanted": {"op": values["cond_op"], "opt": values["cond_opt"],
+                            "n": time.monotonic()},
         }, values)
 
     def _close(saved):
@@ -1053,7 +1079,7 @@ def register_editor_callbacks(app, store, device_config=None, catalog=None,
             "style": _HIDDEN, "title": no_update, "errors": "",
             "errors_style": BANNER_HIDDEN, "id": None, "actions": no_update,
             "armed": 0, "delete_label": "Delete", "delete_style": _HIDDEN,
-            "saved": saved, "cond_op_wanted": no_update,
+            "saved": saved, "trig_wanted": no_update, "cond_wanted": no_update,
         })
 
     def _hold(values, auto_id, row_targets, row_commands, armed=0, errors=(),
@@ -1066,7 +1092,7 @@ def register_editor_callbacks(app, store, device_config=None, catalog=None,
             "style": panel_style(True), "title": no_update, "errors": children,
             "errors_style": style, "id": auto_id, "actions": no_update,
             "armed": armed, "delete_label": label, "delete_style": button_style,
-            "saved": saved, "cond_op_wanted": no_update,
+            "saved": saved, "trig_wanted": no_update, "cond_wanted": no_update,
         })
 
     # ------------------------------------------------------------------ #
@@ -1079,15 +1105,28 @@ def register_editor_callbacks(app, store, device_config=None, catalog=None,
         Output("autom-ed-trig-threshold-group", "style"),
         Output("autom-ed-trig-change-group", "style"),
         Output("autom-ed-to", "options"),
+        Output("autom-ed-to", "value"),
         Output("autom-ed-from", "options"),
+        Output("autom-ed-from", "value"),
         Output("autom-ed-threshold-unit", "children"),
         Input("autom-ed-trig-what", "value"),
+        Input("autom-ed-trig-wanted", "data"),
+        State("autom-ed-to", "value"),
+        State("autom-ed-from", "value"),
     )
-    def adapt_trigger(trig_what):
+    def adapt_trigger(trig_what, wanted, current_to, current_from):
         groups = trigger_groups(trig_what, catalog, device_config)
+        loading = ctx.triggered_id == "autom-ed-trig-wanted" and bool(wanted)
+        if loading:
+            current_to = (wanted or {}).get("to")
+            current_from = (wanted or {}).get("from")
         return (groups["time"], groups["interval"], groups["days"],
-                groups["threshold"], groups["change"], groups["value_options"],
-                groups["from_options"], groups["unit"])
+                groups["threshold"], groups["change"],
+                groups["value_options"],
+                keep_if_offered(current_to, groups["value_options"]),
+                groups["from_options"],
+                keep_if_offered(current_from, groups["from_options"]),
+                groups["unit"])
 
     @app.callback(
         Output("autom-ed-cond-device-group", "style"),
@@ -1098,21 +1137,27 @@ def register_editor_callbacks(app, store, device_config=None, catalog=None,
         Output("autom-ed-cond-num", "style"),
         Output("autom-ed-cond-opt", "style"),
         Output("autom-ed-cond-opt", "options"),
+        Output("autom-ed-cond-opt", "value"),
         Output("autom-ed-cond-unit", "children"),
         Input("autom-ed-cond-what", "value"),
-        Input("autom-ed-cond-op-wanted", "data"),
+        Input("autom-ed-cond-wanted", "data"),
         State("autom-ed-cond-op", "value"),
+        State("autom-ed-cond-opt", "value"),
     )
-    def adapt_condition(cond_what, wanted, current_op):
-        # Loading an automation publishes its operator through the store; after
-        # that, the user's current choice is kept whenever it is still legal for
-        # the chosen field.
-        if ctx.triggered_id == "autom-ed-cond-op-wanted" and wanted:
+    def adapt_condition(cond_what, wanted, current_op, current_opt):
+        # Loading an automation publishes its operator and value through the
+        # store, so both arrive in the same response as the options they have
+        # to match. Afterwards the user's own choices are kept whenever they
+        # are still legal for the chosen field.
+        if ctx.triggered_id == "autom-ed-cond-wanted" and wanted:
             current_op = wanted.get("op") or current_op
+            current_opt = wanted.get("opt")
         groups = condition_groups(cond_what, catalog, device_config, current_op)
         return (groups["device"], groups["time"], groups["weekday"],
                 groups["ops"], groups["op"], groups["num_style"],
-                groups["opt_style"], groups["value_options"], groups["unit"])
+                groups["opt_style"], groups["value_options"],
+                keep_if_offered(current_opt, groups["value_options"]),
+                groups["unit"])
 
     # ------------------------------------------------------------------ #
     #  Action slots                                                      #
