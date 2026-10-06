@@ -13,7 +13,11 @@ from app.sensors.dht import DHTSensor
 from app.util.influxdb import get_bucket_from_sensor, write_to_influx
 from app.sensors.nrf import decode_ble_data
 from app.util.physics import calculate_dew_point, calculate_absolute_humidity
-from app.util.zigbee import ZigbeeClient, build_set_payload, spec_targets, as_spec_list
+from app.util.zigbee import ZigbeeClient, dispatch_specs
+from app.automation.engine import AutomationEngine
+from app.automation.state import WorldState
+from app.automation.status import StatusWriter
+from app.automation import store as automation_store
 
 
 # ---------- LOGGING ----------
@@ -48,6 +52,15 @@ INFLUX_URL = DASHBOARD_CONFIG["influx"]["url"]
 INFLUX_TOKEN = DASHBOARD_CONFIG["influx"]["token"]
 INFLUX_ORG = DASHBOARD_CONFIG["influx"]["org"]
 INFLUX_BUCKET_PREFIX = DASHBOARD_CONFIG["influx"]["bucket"]
+
+TIMEZONE = DASHBOARD_CONFIG.get("timezone", "Europe/Berlin")
+
+# ---------- AUTOMATIONS ----------
+# The recorder owns the automation engine: it already holds the Zigbee state
+# cache and sees every BLE reading, so evaluating a rule needs no database
+# query, and it is the process that is always running. The webservice only
+# edits config/automations.json; the engine notices the change within one tick.
+AUTOMATION_TICK_SEC = 5.0
 
 
 # ---------- DEVICE HANDLER MAPPING ----------
@@ -120,9 +133,17 @@ async def poll_server_node_task(node, cfg, data_queue):
             await asyncio.sleep(interval)  # Wait a minute (?) before retrying on error
 
 
-async def influx_writer_task(data_queue, influx_client):
+async def influx_writer_task(data_queue, influx_client, world=None):
     """Pulls data from the queue and writes to InfluxDB. data_queue.get format is node, data. node is the name of the
-    node and data is a dict with fields and values"""
+    node and data is a dict with fields and values.
+
+    This is also where the automation engine's view of the world is fed. The
+    hook sits here rather than at the producers because by this point the
+    payload has been filtered against the measurements whitelist and the
+    derived fields (DewPoint, AbsoluteHumidity, state_on) have been added -- so
+    the cache holds exactly what the database holds, for every transport at
+    once. The cost is that a long InfluxDB backlog also delays the cache, which
+    the engine warns about by watching the queue depth."""
     write_count = 0
     write_count_per_node = {}
     last_log_time = time.time()
@@ -160,6 +181,9 @@ async def influx_writer_task(data_queue, influx_client):
             if not data:
                 continue
             
+            if world is not None:
+                world.update(node, data)
+
             # Write to client
             write_start = time.time()
             await asyncio.to_thread(write_to_influx, influx_client, INFLUX_ORG, cfg["bucket"], cfg["name"], tags, data)
@@ -215,25 +239,13 @@ def dispatch_remote_action(zigbee_client, node, action):
     several targets, so one button can drive any number of actuators.
     """
     cfg = DEVICE_CONFIG.get(node, {})
-    specs = as_spec_list(cfg.get("actions", {}).get(action))
+    specs = cfg.get("actions", {}).get(action)
     if not specs:
         logging.info(f"Remote '{node}': action '{action}' is not mapped to anything")
         return
 
-    for spec in specs:
-        payload = build_set_payload(spec)
-        if payload is None:
-            logging.error(f"Remote '{node}', action '{action}': cannot understand command spec {spec}")
-            continue
-        for target in spec_targets(spec):
-            target_cfg = DEVICE_CONFIG.get(target)
-            if target_cfg is None:
-                logging.error(f"Remote '{node}', action '{action}': unknown target '{target}'")
-                continue
-            if target_cfg.get("type") != "zigbee":
-                logging.error(f"Remote '{node}', action '{action}': target '{target}' is not a zigbee device")
-                continue
-            zigbee_client.publish_set(node=target, payload=payload)
+    dispatch_specs(zigbee_client, DEVICE_CONFIG, specs,
+                   source=f"Remote '{node}', action '{action}'")
 
 
 def normalise_zigbee_payload(cfg, data):
@@ -351,14 +363,7 @@ async def main():
     
     data_queue = asyncio.Queue()
     loop = asyncio.get_running_loop()
-    # Start the central writer consumer task
-    writer_task = asyncio.create_task(influx_writer_task(data_queue, client))
-    # Start the queue monitoring task
-    monitor_task = asyncio.create_task(queue_monitor_task(data_queue))
-    
-    # Start all PULL node producer tasks and inventory the BLE / Zigbee devices
-    polling_tasks = []
-    need_ble = False
+
     zigbee_client = ZigbeeClient(
         host=MQTT_HOST,
         port=MQTT_PORT,
@@ -369,6 +374,20 @@ async def main():
     zigbee_client.on_state = lambda node, data: handle_zigbee_state(
         zigbee_client, node, data, data_queue, loop
     )
+
+    # What every device is reporting right now. Zigbee values are read straight
+    # from the client's cache; BLE and polled values arrive via the writer task
+    # below. Created before the writer task so the hook is never None.
+    world = WorldState(DEVICE_CONFIG, zigbee_client=zigbee_client, timezone=TIMEZONE)
+
+    # Start the central writer consumer task
+    writer_task = asyncio.create_task(influx_writer_task(data_queue, client, world))
+    # Start the queue monitoring task
+    monitor_task = asyncio.create_task(queue_monitor_task(data_queue))
+
+    # Start all PULL node producer tasks and inventory the BLE / Zigbee devices
+    polling_tasks = []
+    need_ble = False
 
     for node, cfg in DEVICE_CONFIG.items():
         d_type = cfg["type"]
@@ -397,6 +416,28 @@ async def main():
     # Start Zigbee MQTT subscriber (runs in a background thread via paho loop_start)
     _START_TIME = time.time()
     zigbee_client.start()
+
+    # ---------- AUTOMATION ENGINE ----------
+    # Actions are dispatched through the same function the remote-control rule
+    # engine uses, so both produce identical log lines and target checks.
+    automation_status = StatusWriter(tick=AUTOMATION_TICK_SEC)
+    automation_engine = AutomationEngine(
+        world,
+        dispatch=lambda specs, source: dispatch_specs(
+            zigbee_client, DEVICE_CONFIG, specs, source),
+        path=automation_store.DEFAULT_PATH,
+        status=automation_status,
+        device_config=DEVICE_CONFIG,
+        tick_sec=AUTOMATION_TICK_SEC,
+        queue_depth=data_queue.qsize,
+    )
+    automation_task = asyncio.create_task(automation_engine.run())
+
+    # asyncio only holds weak references to tasks, so a task whose only
+    # reference goes out of scope can be garbage-collected mid-run. Keeping
+    # them in one list is both the fix and the inventory of what is running.
+    background_tasks = [writer_task, monitor_task, automation_task]
+    logging.info(f"Background tasks running: {len(background_tasks)}")
 
     # Start the single BLE SCANNER producer task using a context manager
     if need_ble:

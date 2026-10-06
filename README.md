@@ -31,6 +31,15 @@ Prints main.py usage pattern to console. Serves as entry point to manipulate ser
 Records devices and stores data in influxDB. All devices - sensors, actuators and remotes - are defined in
 config/devices.json. The recorder also runs the remote-control rule engine: a button press on a Zigbee scene
 remote is looked up in that remote's `actions` block and turned into commands for the mapped actuators.
+It also runs the automation engine (config/automations.json), for the same reason: it is the process
+that is always running, and it already holds the live state of every device.
+
+## config/automations.json
+Time- and sensor-driven rules that switch actuators: triggers (time of day, interval, sensor state
+change, numeric threshold), an optional condition, and a grouped list of actions. Written by the
+webservice, executed by `recorder.py`, which reloads the file within about five seconds of a change -
+no restart. Runtime state (last fired, skip reasons, engine heartbeat) is kept separately in
+`logs/automations_status.json`. See manual/AUTOMATIONS.md.
 
 ## config/devices.json
 The single device inventory. `type` is the transport (`zigbee`, `BLE`, `DHT11`), `role` is the purpose

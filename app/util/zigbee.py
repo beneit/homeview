@@ -92,6 +92,49 @@ def as_spec_list(value):
     return list(value) if isinstance(value, (list, tuple)) else [value]
 
 
+def dispatch_specs(zigbee_client, device_config, specs, source=""):
+    """
+    Execute a list of command specs against the Zigbee network.
+
+    This is the one place where a spec becomes an MQTT publish, shared by the
+    two things that produce specs: a remote's button mapping in devices.json
+    (handled by recorder.py's rule engine) and an automation's ``actions``
+    list. One dispatcher means one log format, one set of validation errors,
+    and no chance of the two drifting apart.
+
+    Args:
+        zigbee_client (ZigbeeClient): the connection to publish on.
+        device_config (dict): devices.json, used to check targets.
+        specs: one spec or a list of them.
+        source (str): what asked for this, for the log line.
+
+    Returns:
+        int: how many commands were handed to the broker.
+    """
+    sent = 0
+    for spec in as_spec_list(specs):
+        payload = build_set_payload(spec)
+        if payload is None:
+            logger.error(f"{source or 'dispatch'}: cannot understand command spec {spec}")
+            continue
+        targets = spec_targets(spec)
+        if not targets:
+            logger.error(f"{source or 'dispatch'}: command spec {spec} names no target")
+            continue
+        for target in targets:
+            target_cfg = (device_config or {}).get(target)
+            if target_cfg is None:
+                logger.error(f"{source or 'dispatch'}: unknown target '{target}'")
+                continue
+            if target_cfg.get("type") != "zigbee":
+                logger.error(f"{source or 'dispatch'}: target '{target}' is not a "
+                             f"zigbee device")
+                continue
+            if zigbee_client.publish_set(node=target, payload=payload):
+                sent += 1
+    return sent
+
+
 class ZigbeeClient:
     """
     A thin, reconnecting Zigbee2MQTT client with a last-state cache.

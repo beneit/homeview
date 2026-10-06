@@ -2,3 +2,5 @@ config/devices.json
 config/dashboard.json
 __pycache__/
 *.pyc
+config/automations.json
+logs/
