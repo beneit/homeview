@@ -41,6 +41,15 @@ webservice, executed by `recorder.py`, which reloads the file within about five 
 no restart. Runtime state (last fired, skip reasons, engine heartbeat) is kept separately in
 `logs/automations_status.json`. See manual/AUTOMATIONS.md.
 
+## config/floorplan.json
+The main dashboard view: a drawing of the apartment (`assets/floorplan.svg`) with live readings and
+clickable controls laid over it. The drawing is a dumb backdrop with no ids - it is maintained by
+drawing - and this file says what sits on top of it and what each thing is bound to - it is maintained
+by typing. Neither job requires touching the other file. Served by `/api/floorplan`, drawn by
+`assets/floorplan.html`, and re-read on every poll, so an edit takes effect with no restart and no
+refresh. See manual/FLOORPLAN.md; `python3 util/floorplan_test.py` checks it against devices.json
+with no browser, broker or database.
+
 ## config/devices.json
 The single device inventory. `type` is the transport (`zigbee`, `BLE`, `DHT11`), `role` is the purpose
 (`sensor`, `actuator`, `remote`). See manual/DEVICE_SETUP.md for the full reference and pairing instructions.

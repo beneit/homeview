@@ -1,0 +1,803 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Floorplan</title>
+<style>
+  /* ------------------------------------------------------------------ *
+   *  Page                                                              *
+   * ------------------------------------------------------------------ *
+   * The background is deliberately transparent. The apartment outline is
+   * not rectangular and never fills the panel, so the area around it is
+   * whatever the Dash page behind this iframe is -- which is how it stays
+   * matched to the site theme without this file knowing what that theme is.
+   */
+  :root {
+    --font-sans: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+    --font-mono: "SFMono-Regular", Consolas, "Liberation Mono", Menlo, monospace;
+    --page-text: #6e6c65;
+    --error: #c0392b;
+    --error-bg: #fdecea;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root { --page-text: #9a988f; --error: #ff8a80; --error-bg: #3a1f1d; }
+  }
+  * { box-sizing: border-box; }
+  html, body {
+    margin: 0;
+    height: 100%;
+    background: transparent;
+    font-family: var(--font-sans);
+    color: var(--page-text);
+    overflow: hidden;
+  }
+  #wrap { position: relative; height: 100%; display: flex; flex-direction: column; }
+  #plan { flex: 1; width: 100%; min-height: 0; display: block; }
+  #status {
+    font-size: 11px;
+    text-align: right;
+    padding: 2px 6px 0 0;
+    min-height: 15px;
+  }
+  #banner {
+    font-size: 12px;
+    line-height: 1.45;
+    color: var(--error);
+    background: var(--error-bg);
+    border: 1px solid currentColor;
+    border-radius: 6px;
+    padding: 6px 10px;
+    margin: 0 0 6px;
+    white-space: pre-line;
+  }
+  #banner[hidden] { display: none; }
+
+  /* ------------------------------------------------------------------ *
+   *  The drawing                                                       *
+   * ------------------------------------------------------------------ *
+   * Nothing here touches #backdrop. The exported SVG carries its own
+   * colours for walls, floors and furniture and they are left exactly as
+   * drawn -- recolouring them would mean this file knowing what is in the
+   * drawing, which is the coupling the whole design avoids.
+   *
+   * Everything below styles only what the renderer puts on top. All of it
+   * is one appearance rather than a light and a dark variant, because it
+   * sits on the drawing rather than on the page.
+   */
+  #overlay {
+    /* --wall must match the wall colour in floorplan.svg: the jamb caps
+       close a wall the renderer has cut through, so they are part of the
+       architecture rather than part of the overlay. One value, one place. */
+    --wall: #535e51;
+    --ink: #3f463c;
+    --halo: rgba(255,255,255,0.82);
+
+    --live: #2f8f5b;      /* a sensor is answering and says "open" */
+    --warn: #c98a16;      /* a sensor exists and is not answering  */
+    --on: #e8932a;        /* an actuator that is switched on       */
+    --off: #8c8a82;       /* an actuator that is switched off      */
+
+    font-family: var(--font-sans);
+  }
+
+  /* -- openings ------------------------------------------------------ */
+  /* The erase rectangle is painted in the floor colour from the config,
+     applied inline, because what shows through a hole in a wall is the
+     floor and the floor lives in the drawing. */
+  .opening-erase { stroke: none; }
+  .jamb {
+    stroke: var(--wall);
+    stroke-width: 4;
+    stroke-linecap: butt;
+  }
+
+  .leaf {
+    stroke: var(--wall);
+    stroke-width: 5;
+    stroke-linecap: round;
+    fill: none;
+  }
+  .swing-arc {
+    stroke: var(--wall);
+    stroke-width: 1.6;
+    stroke-dasharray: 6 5;
+    fill: none;
+    opacity: 0.45;
+  }
+  .rail {
+    stroke: var(--wall);
+    stroke-width: 3;
+    stroke-linecap: butt;
+  }
+  .pane {
+    stroke: var(--wall);
+    stroke-width: 2.4;
+    stroke-linecap: butt;
+    opacity: 0.85;
+  }
+
+  /* The four states. Geometry is identical between them wherever it can
+     be; what changes is colour, weight and -- for a window -- whether the
+     pane line is in the frame at all. */
+
+  /* closed: shut and known to be shut. The leaf lies across the opening
+     and the arc is only a hint of where it would swing. */
+  [data-state="closed"] .swing-arc { opacity: 0.18; }
+
+  /* open: the loud one. */
+  [data-state="open"] .leaf { stroke: var(--live); stroke-width: 6; }
+  [data-state="open"] .swing-arc { stroke: var(--live); opacity: 0.8; }
+  [data-state="open"] .rail { stroke: var(--live); stroke-width: 4; }
+  [data-state="open"] .pane { opacity: 0; }   /* nothing left in the frame */
+
+  /* unsensored: no sensor was ever fitted. This must read as *correct* --
+     it is simply what a floorplan looks like -- so it is drawn in the wall
+     colour, thinner, and never tinted. */
+  [data-state="unsensored"] .leaf { stroke-width: 3.5; opacity: 0.7; }
+  [data-state="unsensored"] .swing-arc { opacity: 0.35; }
+  [data-state="unsensored"] .rail { opacity: 0.8; }
+  [data-state="unsensored"] .pane { opacity: 0.6; }
+
+  /* unknown: a sensor that should be answering is not. This must read as
+     *wrong*, and must not resemble unsensored -- otherwise a dead battery
+     looks exactly like a door nobody ever instrumented. */
+  [data-state="unknown"] .leaf {
+    stroke: var(--warn);
+    stroke-dasharray: 9 6;
+  }
+  [data-state="unknown"] .swing-arc { stroke: var(--warn); opacity: 0.3; }
+  [data-state="unknown"] .rail { stroke: var(--warn); }
+  [data-state="unknown"] .pane { stroke: var(--warn); stroke-dasharray: 7 5; }
+
+  /* -- climate badges ------------------------------------------------ */
+  .badge-bg {
+    fill: rgba(252, 251, 247, 0.92);
+    stroke: rgba(83, 94, 81, 0.35);
+    stroke-width: 1.2;
+  }
+  .badge-label {
+    fill: #7a7a70;
+    font-size: 11px;
+    letter-spacing: 0.04em;
+    text-transform: uppercase;
+    text-anchor: middle;
+  }
+  .badge-temp {
+    fill: #2c3129;
+    font-family: var(--font-mono);
+    font-size: 26px;
+    text-anchor: end;
+  }
+  .badge-hum {
+    fill: #6e7a6b;
+    font-family: var(--font-mono);
+    font-size: 17px;
+    text-anchor: start;
+  }
+  .badge-age {
+    fill: var(--warn);
+    font-size: 10px;
+    text-anchor: middle;
+  }
+  /* Staleness is rendered, never hidden: a confident 21.5 degrees from a
+     sensor that died at lunchtime is the failure this whole view exists to
+     prevent. A stale value keeps its number -- it is still the last thing
+     known -- but stops looking authoritative, and says how old it is. */
+  .stale { opacity: 0.42; }
+  .stale.badge-temp, .stale.badge-hum { fill: #6e6c65; }
+
+  /* -- switches ------------------------------------------------------ */
+  .switch { cursor: pointer; }
+  .switch-disc {
+    fill: rgba(252, 251, 247, 0.94);
+    stroke: var(--off);
+    stroke-width: 2.4;
+    transition: stroke 160ms ease, fill 160ms ease;
+  }
+  .switch-glyph {
+    fill: none;
+    stroke: var(--off);
+    stroke-width: 1.8;
+    stroke-linecap: round;
+    stroke-linejoin: round;
+    transition: stroke 160ms ease;
+  }
+  .switch-label {
+    fill: #4a5147;
+    font-size: 11px;
+    text-anchor: middle;
+    paint-order: stroke fill;
+    stroke: var(--halo);
+    stroke-width: 2.6;
+    stroke-linejoin: round;
+  }
+  .switch[data-state="on"] .switch-disc { stroke: var(--on); fill: #fff6e8; }
+  .switch[data-state="on"] .switch-glyph { stroke: var(--on); stroke-width: 2.2; }
+  .switch[data-state="offline"] .switch-disc,
+  .switch[data-state="unknown"] .switch-disc { stroke: var(--warn); stroke-dasharray: 5 4; }
+  .switch[data-state="offline"] .switch-glyph,
+  .switch[data-state="unknown"] .switch-glyph { stroke: var(--warn); opacity: 0.55; }
+  .switch:hover .switch-disc { stroke-width: 3.4; }
+
+  /* A Zigbee state echo takes about a second. Without that second being
+     visible every toggle looks broken, so the click paints a ring that
+     spins until a poll confirms the new state. */
+  .switch-ring {
+    fill: none;
+    stroke: var(--on);
+    stroke-width: 2.6;
+    stroke-linecap: round;
+    stroke-dasharray: 26 130;
+    opacity: 0;
+    transform-box: fill-box;
+    transform-origin: center;
+  }
+  .switch.pending .switch-ring {
+    opacity: 0.95;
+    animation: fp-spin 900ms linear infinite;
+  }
+  .switch.failed .switch-disc { stroke: var(--error); }
+  @keyframes fp-spin { to { transform: rotate(360deg); } }
+  @media (prefers-reduced-motion: reduce) {
+    .switch.pending .switch-ring { animation: none; opacity: 0.7; }
+  }
+
+  /* -- static labels ------------------------------------------------- */
+  /* A plate behind the text rather than a theme-aware colour: a label inside
+     a room sits on the drawing's own light floor, one in the hall may sit on
+     nothing at all, and one outside the apartment sits on the page, which may
+     be dark. A single ink colour has to work on all three, so it is given
+     something consistent to sit on -- the same treatment as a badge, which is
+     also why the two look like they belong together. */
+  .label-plate { fill: rgba(252, 251, 247, 0.78); }
+  .label {
+    fill: var(--ink);
+    letter-spacing: 0.02em;
+    dominant-baseline: middle;
+  }
+</style>
+</head>
+<body>
+<div id="wrap">
+  <div id="banner" hidden></div>
+  <svg id="plan" preserveAspectRatio="xMidYMid meet">
+    <g id="backdrop"></g>
+    <g id="overlay"></g>
+  </svg>
+  <div id="status"></div>
+</div>
+
+<script>
+'use strict';
+
+// Poll interval (seconds) is handed to the iframe via ?refresh=NN, the same
+// way every other asset widget in this project is configured.
+var REFRESH_SEC = parseInt(new URLSearchParams(location.search).get('refresh') || '10', 10);
+
+var NS = 'http://www.w3.org/2000/svg';
+var PLAN = document.getElementById('plan');
+var BACKDROP = document.getElementById('backdrop');
+var OVERLAY = document.getElementById('overlay');
+var BANNER = document.getElementById('banner');
+var STATUS = document.getElementById('status');
+
+// What is currently drawn. The overlay is rebuilt only when the server says
+// the config changed; between rebuilds these node references are updated in
+// place. That is not an optimisation -- a rebuild landing between a click on a
+// switch and its handler would put the click on a different element.
+var drawnVersion = null;
+var drawnBackdrop = null;
+var REG = {};            // element id -> {kind, root, ...node references}
+var PENDING = {};        // element id -> {since, was} while a command is in flight
+
+// How long to keep a pending ring before giving up on the echo.
+var PENDING_TIMEOUT_MS = 6000;
+
+
+/* -------------------------------------------------------------------- *
+ *  Tiny SVG helpers                                                    *
+ * -------------------------------------------------------------------- */
+function el(tag, attrs, parent) {
+  var node = document.createElementNS(NS, tag);
+  for (var key in attrs) {
+    if (attrs[key] !== null && attrs[key] !== undefined) {
+      node.setAttribute(key, attrs[key]);
+    }
+  }
+  if (parent) parent.appendChild(node);
+  return node;
+}
+
+function line(parent, cls, x1, y1, x2, y2) {
+  return el('line', {'class': cls, x1: r(x1), y1: r(y1), x2: r(x2), y2: r(y2)}, parent);
+}
+
+function text(parent, cls, x, y, content) {
+  var node = el('text', {'class': cls, x: r(x), y: r(y)}, parent);
+  node.textContent = content === null || content === undefined ? '' : content;
+  return node;
+}
+
+// Three decimals is well under a tenth of a millimetre at this scale and keeps
+// the generated path data readable when inspecting it in dev tools.
+function r(value) { return Math.round(value * 1000) / 1000; }
+
+function clear(node) { while (node.firstChild) node.removeChild(node.firstChild); }
+
+
+/* -------------------------------------------------------------------- *
+ *  Formatting                                                          *
+ * -------------------------------------------------------------------- */
+function fmtAge(seconds) {
+  if (seconds === null || seconds === undefined) return '';
+  if (seconds < 90) return Math.round(seconds) + 's';
+  if (seconds < 5400) return Math.round(seconds / 60) + 'm';
+  if (seconds < 172800) return Math.round(seconds / 3600) + 'h';
+  return Math.round(seconds / 86400) + 'd';
+}
+
+// Units arrive from devices.json through the API; this only decides how many
+// digits are worth showing. An absent value is an explicit dash and never a
+// blank or a zero -- a blank reads as "nothing here", a zero reads as a
+// measurement, and both are wrong.
+function fmtValue(block, digits, unit) {
+  if (!block || block.value === null || block.value === undefined) return '—';
+  var value = block.value;
+  if (typeof value !== 'number') return String(value);
+  var shown = digits === 0 ? Math.round(value) : value.toFixed(digits);
+  return shown + (unit === undefined ? (block.unit || '') : unit);
+}
+
+
+/* -------------------------------------------------------------------- *
+ *  Opening geometry                                                    *
+ * -------------------------------------------------------------------- *
+ * Everything is computed in a local frame and placed with a single
+ * transform: the opening runs from (-L/2, 0) to (+L/2, 0) and the wall
+ * occupies y in [-T/2, +T/2]. Hinge side is then a sign flip on x and swing
+ * side a sign flip on y, so one function covers all four combinations
+ * without any non-uniform scaling to distort stroke widths.
+ *
+ * The erase rectangle and the symbol are drawn from the same L and T, which
+ * is the point: moving a window is one edit to `at` and the hole moves with
+ * the symbol. There is no second source of truth to keep in step.
+ */
+
+// How far past the wall face the erase rectangle reaches. Enough to swallow a
+// hairline where the configured thickness is a centimetre off what was drawn,
+// and no more: everything past the outer face is painted over the page rather
+// than over a floor, so a generous margin shows as a tab sticking out of the
+// building.
+var ERASE_PAD = 1.5;
+
+function openingFrame(element) {
+  var group = el('g', {
+    'class': 'el opening ' + element.kind,
+    'data-id': element.id,
+    'data-state': element.state || 'unsensored',
+    transform: 'translate(' + r(element.at[0]) + ',' + r(element.at[1]) + ') ' +
+               'rotate(' + r(element.angle) + ')'
+  });
+
+  var L = element.length, T = element.wall;
+
+  el('rect', {
+    'class': 'opening-erase',
+    x: r(-L / 2), y: r(-T / 2 - ERASE_PAD),
+    width: r(L), height: r(T + 2 * ERASE_PAD),
+    fill: element.opening_fill
+  }, group);
+
+  // Jamb caps: the wall has to end somewhere, and a cut wall with open ends
+  // reads as a mistake in the drawing rather than as a doorway.
+  line(group, 'jamb', -L / 2, -T / 2, -L / 2, T / 2);
+  line(group, 'jamb', L / 2, -T / 2, L / 2, T / 2);
+
+  return group;
+}
+
+function drawDoor(element) {
+  var group = openingFrame(element);
+  var L = element.length;
+
+  // hs: which jamb the leaf is hinged to.  ss: which side it swings to.
+  var hs = element.hinge === 'right' ? 1 : -1;
+  var ss = element.swing === 'out' ? -1 : 1;
+  var hinge = {x: hs * L / 2, y: 0};
+
+  // The arc's radius is the leaf length and its sweep flips with hinge and
+  // swing, which is why the symbol set is trigonometry rather than scalable
+  // artwork: no template survives twelve combinations undistorted.
+  var closedEnd = {x: -hs * L / 2, y: 0};        // leaf lying in the opening
+  var openEnd = {x: hs * L / 2, y: ss * L};      // leaf at ninety degrees
+  var sweep = (hs * ss < 0) ? 1 : 0;
+
+  el('path', {
+    'class': 'swing-arc',
+    d: 'M ' + r(closedEnd.x) + ' ' + r(closedEnd.y) +
+       ' A ' + r(L) + ' ' + r(L) + ' 0 0 ' + sweep + ' ' +
+       r(openEnd.x) + ' ' + r(openEnd.y)
+  }, group);
+
+  var leaf = line(group, 'leaf', hinge.x, hinge.y, 0, 0);
+  setLeafAngle(leaf, hinge, hs, ss, L, element.state);
+  return group;
+}
+
+// The leaf as a line from the hinge, at an angle from the wall:
+//   0 degrees  closed, lying across the opening
+//   90         fully open, and the conventional architectural symbol
+//   45         unknown -- visibly neither, which is the point
+function setLeafAngle(leaf, hinge, hs, ss, L, state) {
+  var degrees = state === 'closed' ? 0 : (state === 'unknown' ? 45 : 90);
+  var rad = degrees * Math.PI / 180;
+  leaf.setAttribute('x2', r(hinge.x - hs * L * Math.cos(rad)));
+  leaf.setAttribute('y2', r(hinge.y + ss * L * Math.sin(rad)));
+}
+
+function drawWindow(element) {
+  var group = openingFrame(element);
+  var L = element.length, T = element.wall;
+
+  // Three lines, and the state is which of them are in the frame. A door has
+  // a leaf and a swing arc; a window has neither, so the two never have to be
+  // told apart by colour alone.
+  line(group, 'rail', -L / 2, -T / 2, L / 2, -T / 2);
+  line(group, 'rail', -L / 2, T / 2, L / 2, T / 2);
+  line(group, 'pane', -L / 2, 0, L / 2, 0);
+  return group;
+}
+
+
+/* -------------------------------------------------------------------- *
+ *  Climate badge                                                       *
+ * -------------------------------------------------------------------- */
+var BADGE_W = 116, BADGE_H = 54;
+
+function drawClimate(element) {
+  var group = el('g', {
+    'class': 'el climate',
+    'data-id': element.id,
+    transform: 'translate(' + r(element.at[0]) + ',' + r(element.at[1]) + ')'
+  });
+
+  el('rect', {
+    'class': 'badge-bg',
+    x: r(-BADGE_W / 2), y: r(-BADGE_H / 2),
+    width: BADGE_W, height: BADGE_H, rx: 9
+  }, group);
+
+  var node = {
+    kind: 'climate',
+    root: group,
+    label: text(group, 'badge-label', 0, -BADGE_H / 2 + 15, element.label || ''),
+    temp: text(group, 'badge-temp', 6, BADGE_H / 2 - 17, '—'),
+    hum: text(group, 'badge-hum', 10, BADGE_H / 2 - 17, ''),
+    age: text(group, 'badge-age', 0, BADGE_H / 2 - 4, '')
+  };
+  return node;
+}
+
+function updateClimate(node, element) {
+  var values = element.values || {};
+  var temp = values.temperature, hum = values.humidity;
+
+  node.label.textContent = element.label || '';
+  // One degree sign, not the unit from the database: the badge is read at a
+  // glance and "21.4 °C" next to "55 %" is two units of noise for a reading
+  // nobody will mistake for anything else.
+  node.temp.textContent = temp ? fmtValue(temp, 1, '°') : '';
+  node.hum.textContent = hum ? fmtValue(hum, 0, '%') : '';
+
+  // Only draw the humidity where there is a temperature to sit next to;
+  // a humidity-only badge should be centred rather than hanging to the right.
+  if (temp && hum) {
+    node.temp.setAttribute('text-anchor', 'end');
+    node.temp.setAttribute('x', 6);
+    node.hum.setAttribute('x', 10);
+  } else {
+    node.temp.setAttribute('text-anchor', 'middle');
+    node.temp.setAttribute('x', 0);
+    node.hum.setAttribute('x', 0);
+    node.hum.setAttribute('text-anchor', 'middle');
+    if (!temp) node.temp.textContent = '';
+  }
+
+  var worst = null;
+  [temp, hum].forEach(function (block) {
+    if (!block) return;
+    if (block.status !== 'ok' && (worst === null || block.age > worst.age)) worst = block;
+  });
+
+  setClass(node.temp, 'stale', !!(temp && temp.status !== 'ok'));
+  setClass(node.hum, 'stale', !!(hum && hum.status !== 'ok'));
+  node.age.textContent = worst ? (worst.status === 'offline' ? 'offline' : fmtAge(worst.age)) : '';
+}
+
+
+/* -------------------------------------------------------------------- *
+ *  Switches                                                            *
+ * -------------------------------------------------------------------- */
+var DISC_R = 19;
+
+// Glyphs are drawn in a -10..10 box and scaled to the disc, so adding one is
+// a path string and nothing else.
+var GLYPHS = {
+  plug: 'M -4.5 -8 V -3 M 4.5 -8 V -3 M -7 -3 H 7 V 0 A 7 7 0 0 1 -7 0 Z M 0 7 V 9',
+  lamp: 'M 0 -8 A 6 6 0 0 1 3.4 2.4 H -3.4 A 6 6 0 0 1 0 -8 Z M -3.4 5 H 3.4 M -2 7.6 H 2',
+  led:  'M -9 -3.2 H 9 V 3.2 H -9 Z M -5 -3.2 V 3.2 M -1 -3.2 V 3.2 M 3 -3.2 V 3.2 M 7 -3.2 V 3.2',
+  tv:   'M -9 -7 H 9 V 3.5 H -9 Z M -3.5 8 H 3.5 M 0 3.5 V 8',
+  fan:  'M 0 0 V -8.5 M 0 0 L 7.4 4.2 M 0 0 L -7.4 4.2 M 0 0 m -1.6 0 a 1.6 1.6 0 1 0 3.2 0 a 1.6 1.6 0 1 0 -3.2 0',
+  heater: 'M -6.5 -7 V 7 M -2.2 -7 V 7 M 2.2 -7 V 7 M 6.5 -7 V 7 M -9 -4 H 9 M -9 4 H 9'
+};
+
+function drawSwitch(element) {
+  var group = el('g', {
+    'class': 'el switch',
+    'data-id': element.id,
+    'data-state': element.state || 'unknown',
+    transform: 'translate(' + r(element.at[0]) + ',' + r(element.at[1]) + ')',
+    role: 'button',
+    tabindex: '0'
+  });
+
+  el('circle', {'class': 'switch-disc', cx: 0, cy: 0, r: DISC_R}, group);
+  el('path', {
+    'class': 'switch-glyph',
+    transform: 'scale(1.05)',
+    d: GLYPHS[element.icon] || GLYPHS.plug
+  }, group);
+  el('circle', {'class': 'switch-ring', cx: 0, cy: 0, r: DISC_R + 5}, group);
+
+  var node = {
+    kind: 'switch',
+    root: group,
+    label: text(group, 'switch-label', 0, DISC_R + 15, element.label || ''),
+    element: element
+  };
+
+  var fire = function (event) {
+    event.preventDefault();
+    event.stopPropagation();
+    send(element, node);
+  };
+  group.addEventListener('click', fire);
+  group.addEventListener('keydown', function (event) {
+    if (event.key === 'Enter' || event.key === ' ') fire(event);
+  });
+  return node;
+}
+
+function updateSwitch(node, element) {
+  node.element = element;
+  node.label.textContent = element.label || '';
+
+  var pending = PENDING[element.id];
+  if (pending) {
+    // Settle on the echo, or give up on it. Clearing only on a changed state
+    // would leave the ring spinning forever on a plug that was already in the
+    // commanded state, which is the normal result of pressing "on" twice.
+    if (element.state !== pending.was || Date.now() - pending.since > PENDING_TIMEOUT_MS) {
+      delete PENDING[element.id];
+      pending = null;
+    }
+  }
+  setClass(node.root, 'pending', !!pending);
+  // While a command is in flight the icon keeps showing the *old* state.
+  // Showing the commanded one would be a guess, and a guess that is wrong
+  // whenever the broker is down is worse than a second of honesty.
+  node.root.setAttribute('data-state', element.state || 'unknown');
+}
+
+function send(element, node) {
+  if (PENDING[element.id]) return;         // one command in flight at a time
+  PENDING[element.id] = {since: Date.now(), was: element.state};
+  setClass(node.root, 'pending', true);
+  setClass(node.root, 'failed', false);
+
+  fetch('/api/floorplan/set', {
+    method: 'POST',
+    headers: {'Content-Type': 'application/json'},
+    body: JSON.stringify({target: element.bind.node, command: element.command})
+  }).then(function (response) {
+    return response.json().catch(function () { return {}; });
+  }).then(function (body) {
+    if (body && body.ok) {
+      load();                               // ask for the echo straight away
+      return;
+    }
+    fail(element, node, (body && body.error) || 'command refused');
+  }).catch(function () {
+    fail(element, node, 'could not reach /api/floorplan/set');
+  });
+}
+
+function fail(element, node, message) {
+  delete PENDING[element.id];
+  setClass(node.root, 'pending', false);
+  setClass(node.root, 'failed', true);
+  showBanner([(element.label || element.id) + ': ' + message]);
+  setTimeout(function () { setClass(node.root, 'failed', false); }, 2500);
+}
+
+
+/* -------------------------------------------------------------------- *
+ *  Static labels                                                       *
+ * -------------------------------------------------------------------- */
+function drawLabel(element) {
+  var group = el('g', {'class': 'el label-group', 'data-id': element.id}, OVERLAY);
+  var plate = el('rect', {'class': 'label-plate', rx: 7}, group);
+  var node = text(group, 'label', element.at[0], element.at[1], element.text);
+  node.setAttribute('font-size', element.size);
+  node.setAttribute('text-anchor', element.anchor);
+  fitPlate(plate, node);
+  return {kind: 'label', root: group};
+}
+
+// The plate has to be measured rather than computed: text width depends on the
+// font the browser actually resolved, which is not knowable from here. getBBox
+// returns zeros until the SVG has been laid out and again until a web font has
+// loaded, so this retries on the next frame rather than baking in a guess.
+function fitPlate(plate, node) {
+  var tries = 0;
+  var apply = function () {
+    var box;
+    try { box = node.getBBox(); } catch (e) { box = null; }
+    if ((!box || !box.width) && tries++ < 30) {
+      requestAnimationFrame(apply);
+      return;
+    }
+    if (!box || !box.width) return;
+    var padX = box.height * 0.38, padY = box.height * 0.18;
+    plate.setAttribute('x', r(box.x - padX));
+    plate.setAttribute('y', r(box.y - padY));
+    plate.setAttribute('width', r(box.width + 2 * padX));
+    plate.setAttribute('height', r(box.height + 2 * padY));
+  };
+  apply();
+}
+
+
+/* -------------------------------------------------------------------- *
+ *  Building and updating                                               *
+ * -------------------------------------------------------------------- */
+function setClass(node, name, on) {
+  if (on) node.classList.add(name); else node.classList.remove(name);
+}
+
+function buildOverlay(data) {
+  clear(OVERLAY);
+  REG = {};
+  data.elements.forEach(function (element) {
+    var node;
+    if (element.kind === 'climate') {
+      node = drawClimate(element);
+      OVERLAY.appendChild(node.root);
+    } else if (element.kind === 'switch') {
+      node = drawSwitch(element);
+      OVERLAY.appendChild(node.root);
+    } else if (element.kind === 'door') {
+      node = {kind: 'door', root: drawDoor(element), element: element};
+      OVERLAY.appendChild(node.root);
+    } else if (element.kind === 'window') {
+      node = {kind: 'window', root: drawWindow(element)};
+      OVERLAY.appendChild(node.root);
+    } else if (element.kind === 'label') {
+      node = drawLabel(element);
+    } else {
+      return;
+    }
+    REG[element.id] = node;
+  });
+}
+
+function updateValues(data) {
+  data.elements.forEach(function (element) {
+    var node = REG[element.id];
+    if (!node) return;
+    if (node.kind === 'climate') {
+      updateClimate(node, element);
+    } else if (node.kind === 'switch') {
+      updateSwitch(node, element);
+    } else if (node.kind === 'door') {
+      node.root.setAttribute('data-state', element.state);
+      var L = element.length;
+      var hs = element.hinge === 'right' ? 1 : -1;
+      var ss = element.swing === 'out' ? -1 : 1;
+      setLeafAngle(node.root.querySelector('.leaf'),
+                   {x: hs * L / 2, y: 0}, hs, ss, L, element.state);
+    } else if (node.kind === 'window') {
+      node.root.setAttribute('data-state', element.state);
+    }
+  });
+}
+
+function setBackdrop(backdrop) {
+  // Fetched and inlined rather than referenced with <image> or <use>, because
+  // the drawing has to share this document's coordinate space for the overlay
+  // to land on it -- and because an <image> would rasterise it.
+  return fetch(backdrop.url).then(function (response) {
+    if (!response.ok) throw new Error('HTTP ' + response.status);
+    return response.text();
+  }).then(function (markup) {
+    var parsed = new DOMParser().parseFromString(markup, 'image/svg+xml');
+    if (parsed.querySelector('parsererror')) throw new Error('not valid SVG');
+    clear(BACKDROP);
+
+    // One transform fits the export into the centimetre frame. Everything
+    // else about the drawing -- its own units, its colours, its ids -- is
+    // left alone, which is what lets it be re-exported without the overlay
+    // moving.
+    var fit = el('g', {
+      transform: 'translate(' + r(backdrop.offset[0]) + ',' + r(backdrop.offset[1]) + ') ' +
+                 'scale(' + r(backdrop.scale) + ')'
+    }, BACKDROP);
+
+    var children = Array.prototype.slice.call(parsed.documentElement.childNodes);
+    children.forEach(function (child) { fit.appendChild(document.importNode(child, true)); });
+  });
+}
+
+function showBanner(messages) {
+  if (!messages || !messages.length) {
+    BANNER.hidden = true;
+    BANNER.textContent = '';
+    return;
+  }
+  BANNER.hidden = false;
+  BANNER.textContent = messages.join('\n');
+}
+
+
+/* -------------------------------------------------------------------- *
+ *  The poll                                                            *
+ * -------------------------------------------------------------------- */
+var inFlight = false;
+
+function load() {
+  if (inFlight) return;
+  inFlight = true;
+  fetch('/api/floorplan')
+    .then(function (response) {
+      if (!response.ok) throw new Error('HTTP ' + response.status);
+      return response.json();
+    })
+    .then(function (data) {
+      var box = data.viewbox;
+      PLAN.setAttribute('viewBox', box.join(' '));
+
+      var ready = Promise.resolve();
+      if (data.backdrop.url !== drawnBackdrop) {
+        drawnBackdrop = data.backdrop.url;
+        ready = setBackdrop(data.backdrop).catch(function (e) {
+          showBanner(['Could not load the floorplan drawing (' +
+                      data.backdrop.src + '): ' + e.message]);
+        });
+      }
+
+      return ready.then(function () {
+        // Rebuild only when the config actually changed. Between rebuilds the
+        // nodes stay put, which is what keeps a click on a switch landing on
+        // the switch that was clicked.
+        if (data.config_version !== drawnVersion) {
+          drawnVersion = data.config_version;
+          buildOverlay(data);
+        }
+        updateValues(data);
+        showBanner(data.load_errors);
+        STATUS.textContent = 'Updated ' + new Date().toLocaleTimeString();
+      });
+    })
+    .catch(function (e) {
+      STATUS.textContent = '';
+      showBanner(['Could not reach /api/floorplan: ' + e.message]);
+    })
+    .then(function () { inFlight = false; });
+}
+
+load();
+if (REFRESH_SEC > 0) setInterval(load, REFRESH_SEC * 1000);
+</script>
+</body>
+</html>

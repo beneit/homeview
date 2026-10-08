@@ -7,16 +7,18 @@ from datetime import datetime
 
 import dash
 from dash import html, Input, Output
-from flask import jsonify
+from flask import jsonify, request
 from influxdb_client import InfluxDBClient
 from influxdb_client.client.write_api import SYNCHRONOUS
 
 from app.automation import schema as automation_schema, status as automation_status
 from app.automation.state import WorldState, cached_reader, field_catalog
 from app.automation.store import DEFAULT_PATH as AUTOMATIONS_PATH, AutomationStore
+from app.floorplan import live as floorplan_live, schema as floorplan_schema
+from app.floorplan.store import DEFAULT_PATH as FLOORPLAN_PATH, FloorplanStore
 from app.tabs import dashboard, models, system, sensors, actuators
 from app.util.influxdb import get_bucket_from_sensor, get_latest_reading
-from app.util.zigbee import ZigbeeClient
+from app.util.zigbee import ZigbeeClient, dispatch_specs
 
 
 LOG_LEVEL = os.environ.get('LOG_LEVEL', 'INFO').upper()
@@ -90,6 +92,20 @@ logging.info(f"Automations: {len(AUTOMATION_STORE.snapshot())} loaded from "
 # freshness and turns "one query per field per poll per open editor" into
 # something that cannot surprise InfluxDB.
 PREVIEW_CACHE_TTL = 2.0
+
+
+# ---------- FLOORPLAN ----------
+# config/floorplan.json is hand-edited and never written by this process, so
+# the store has no mutators -- only a reload that /api/floorplan calls on every
+# request. Without it the endpoint would serve the copy that was on disk when
+# the service started, and editing the file would appear to do nothing at all.
+# The same catalog that keeps an automation from naming a device that does not
+# exist keeps a badge from being bound to one.
+FLOORPLAN_STORE = FloorplanStore(FLOORPLAN_PATH, DEVICE_CONFIG, FIELD_CATALOG)
+logging.info(f"Floorplan: {len(FLOORPLAN_STORE.snapshot()['elements'])} elements "
+             f"loaded from {FLOORPLAN_PATH}")
+for _problem in FLOORPLAN_STORE.errors:
+    logging.error(f"{FLOORPLAN_PATH}: {_problem}")
 
 
 # ---------- DATABASE SETUP ----------
@@ -252,6 +268,76 @@ def api_actuators():
             "state": snap["state"],
         })
     return jsonify({"connected": zigbee_client.connected, "devices": out})
+
+
+@dash_app.server.route("/api/floorplan")
+def api_floorplan():
+    """
+    The floorplan: geometry, bindings and the current value of each of them.
+
+    Geometry and values travel together on every poll even though the geometry
+    rarely changes, because the alternative -- a separate endpoint for the
+    config -- would need the client to decide when to re-fetch it, which is the
+    same problem one level further away. ``config_version`` is what the
+    renderer actually watches: it rebuilds the overlay when that changes and
+    otherwise updates values in place, so a rebuild can never land between a
+    click on a switch and its handler.
+
+    The reload at the top is what makes editing config/floorplan.json take
+    effect without restarting the service.
+    """
+    FLOORPLAN_STORE.reload_if_changed()
+    return jsonify(floorplan_live.payload(
+        FLOORPLAN_STORE.snapshot(),
+        WORLD,
+        DEVICE_CONFIG,
+        config_version=FLOORPLAN_STORE.config_version(),
+        load_errors=FLOORPLAN_STORE.errors,
+    ))
+
+
+@dash_app.server.route("/api/floorplan/set", methods=["POST"])
+def api_floorplan_set():
+    """
+    Switch something from the drawing: ``{"target": "plug_1", "command": "toggle"}``.
+
+    The spec format and the dispatcher are the ones the Zigbee remote's buttons
+    and the automations engine already use, so there is exactly one code path
+    from an intention to an MQTT publish -- one log format, one set of
+    validation rules, and no chance of two of them drifting apart.
+
+    Only devices that appear as a ``switch`` element in the current config may
+    be commanded. The endpoint is same-origin and unauthenticated like the rest
+    of this service, and that restriction is what keeps a dashboard from
+    doubling as a remote control for every Zigbee device in the house. It also
+    means there is no second list to prune when an element is removed.
+    """
+    FLOORPLAN_STORE.reload_if_changed()
+    body = request.get_json(silent=True) or {}
+    target = body.get("target")
+    command = str(body.get("command", "toggle")).strip().lower()
+
+    if target not in FLOORPLAN_STORE.commandable():
+        logging.warning(f"floorplan: refused command for {target!r}, "
+                        f"which is not a switch on the floorplan")
+        return jsonify({"ok": False,
+                        "error": f"{target!r} is not a switch on the floorplan"}), 403
+    if command not in floorplan_schema.SWITCH_COMMANDS:
+        return jsonify({"ok": False,
+                        "error": f"unknown command {command!r}"}), 400
+
+    sent = dispatch_specs(zigbee_client, DEVICE_CONFIG,
+                          [{"target": target, "command": command}],
+                          source="floorplan")
+    if not sent:
+        # The spec is valid, so this is the broker being unreachable rather
+        # than a bad request. Saying so lets the renderer drop the pending ring
+        # and show the failure instead of waiting for an echo that is not
+        # coming.
+        return jsonify({"ok": False, "sent": 0,
+                        "error": "command was not accepted by the broker"}), 502
+    return jsonify({"ok": True, "sent": sent,
+                    "connected": zigbee_client.connected})
 
 
 @dash_app.server.route("/api/automations")

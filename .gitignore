@@ -3,4 +3,5 @@ config/dashboard.json
 __pycache__/
 *.pyc
 config/automations.json
+config/floorplan.json
 logs/
