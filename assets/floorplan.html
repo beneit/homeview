@@ -66,9 +66,9 @@
    * sits on the drawing rather than on the page.
    */
   #overlay {
-    /* --wall must match the wall colour in floorplan.svg: the jamb caps
-       close a wall the renderer has cut through, so they are part of the
-       architecture rather than part of the overlay. One value, one place. */
+    /* --wall is set per opening from the config's wall_stroke, because the
+       wall colour lives in the drawing and nothing here can know it. This is
+       only the fallback for anything drawn outside an opening. */
     --wall: #535e51;
     --ink: #3f463c;
     --halo: rgba(255,255,255,0.82);
@@ -163,17 +163,28 @@
     text-transform: uppercase;
     text-anchor: middle;
   }
+  /* One text element with spans inside it, rather than separately anchored
+     texts: the whole reading then centres on the badge whatever it says, so
+     "9.8°" and "-11.2°" are both centred and neither overruns the plate.
+
+     The degree sign is a span of its own, in the proportional face. In the
+     monospace face it would take a full character cell that is mostly empty,
+     and the reading would then be centred by its glyph advances while sitting
+     visibly left of centre by its ink -- which is the only part anyone sees. */
+  .badge-value { text-anchor: middle; }
   .badge-temp {
     fill: #2c3129;
     font-family: var(--font-mono);
     font-size: 26px;
-    text-anchor: end;
+  }
+  .badge-deg {
+    font-family: var(--font-sans);
+    font-size: 19px;
   }
   .badge-hum {
     fill: #6e7a6b;
     font-family: var(--font-mono);
     font-size: 17px;
-    text-anchor: start;
   }
   .badge-age {
     fill: var(--warn);
@@ -380,6 +391,13 @@ function openingFrame(element) {
                'rotate(' + r(element.angle) + ')'
   });
 
+  // The two colours that live in the drawing rather than in the stylesheet.
+  // wall_stroke arrives as a custom property rather than as an inline stroke
+  // so that the state rules below -- which paint an open window green and an
+  // unknown one amber -- still win. An inline stroke would beat every one of
+  // them and the states would all look alike.
+  group.style.setProperty('--wall', element.wall_stroke);
+
   var L = element.length, T = element.wall;
 
   el('rect', {
@@ -453,7 +471,7 @@ function drawWindow(element) {
 /* -------------------------------------------------------------------- *
  *  Climate badge                                                       *
  * -------------------------------------------------------------------- */
-var BADGE_W = 116, BADGE_H = 54;
+var BADGE_W = 126, BADGE_H = 54;
 
 function drawClimate(element) {
   var group = el('g', {
@@ -468,41 +486,60 @@ function drawClimate(element) {
     width: BADGE_W, height: BADGE_H, rx: 9
   }, group);
 
+  var value = el('text', {'class': 'badge-value', x: 0, y: r(BADGE_H / 2 - 17)}, group);
+  // The degree sign is nested inside the temperature span rather than placed
+  // beside it, so one fill -- the one the colour scale sets -- covers both.
+  var temp = el('tspan', {'class': 'badge-temp'}, value);
+  var number = document.createTextNode('');
+  temp.appendChild(number);
+
   var node = {
     kind: 'climate',
     root: group,
     label: text(group, 'badge-label', 0, -BADGE_H / 2 + 15, element.label || ''),
-    temp: text(group, 'badge-temp', 6, BADGE_H / 2 - 17, '—'),
-    hum: text(group, 'badge-hum', 10, BADGE_H / 2 - 17, ''),
+    temp: temp,
+    number: number,
+    deg: el('tspan', {'class': 'badge-deg'}, temp),
+    hum: el('tspan', {'class': 'badge-hum', dx: 7}, value),
     age: text(group, 'badge-age', 0, BADGE_H / 2 - 4, '')
   };
   return node;
 }
 
-function updateClimate(node, element) {
+// The overview widget's colour scale, applied to the temperature. Stops are
+// tried in order and the first whose `max` the value does not exceed wins; a
+// null `max` is the open-ended last stop.
+function colorFor(stops, value) {
+  if (!stops || !stops.length || value === null || value === undefined) return null;
+  for (var i = 0; i < stops.length; i++) {
+    if (stops[i].max === null || stops[i].max === undefined || value <= stops[i].max) {
+      return stops[i].color;
+    }
+  }
+  return stops[stops.length - 1].color;
+}
+
+function updateClimate(node, element, scale) {
   var values = element.values || {};
   var temp = values.temperature, hum = values.humidity;
+  var hasTemp = !!(temp && temp.value !== null && temp.value !== undefined);
 
   node.label.textContent = element.label || '';
   // One degree sign, not the unit from the database: the badge is read at a
   // glance and "21.4 °C" next to "55 %" is two units of noise for a reading
   // nobody will mistake for anything else.
-  node.temp.textContent = temp ? fmtValue(temp, 1, '°') : '';
+  node.number.nodeValue = temp ? fmtValue(temp, 1, '') : '';
+  node.deg.textContent = hasTemp ? '°' : '';
   node.hum.textContent = hum ? fmtValue(hum, 0, '%') : '';
+  node.hum.setAttribute('dx', temp && hum ? 7 : 0);
 
-  // Only draw the humidity where there is a temperature to sit next to;
-  // a humidity-only badge should be centred rather than hanging to the right.
-  if (temp && hum) {
-    node.temp.setAttribute('text-anchor', 'end');
-    node.temp.setAttribute('x', 6);
-    node.hum.setAttribute('x', 10);
-  } else {
-    node.temp.setAttribute('text-anchor', 'middle');
-    node.temp.setAttribute('x', 0);
-    node.hum.setAttribute('x', 0);
-    node.hum.setAttribute('text-anchor', 'middle');
-    if (!temp) node.temp.textContent = '';
-  }
+  // Colour by temperature, but only while the reading is trustworthy. A value
+  // the sensor stopped confirming an hour ago has no business glowing red: the
+  // stylesheet's muted grey is the honest rendering, and clearing the inline
+  // fill is what lets the .stale rule through.
+  var tint = (hasTemp && temp.status === 'ok')
+    ? colorFor(scale && scale.temperature, temp.value) : null;
+  node.temp.style.fill = tint || '';
 
   var worst = null;
   [temp, hum].forEach(function (block) {
@@ -697,7 +734,7 @@ function updateValues(data) {
     var node = REG[element.id];
     if (!node) return;
     if (node.kind === 'climate') {
-      updateClimate(node, element);
+      updateClimate(node, element, data.color_scale);
     } else if (node.kind === 'switch') {
       updateSwitch(node, element);
     } else if (node.kind === 'door') {

@@ -42,8 +42,8 @@ no restart. Runtime state (last fired, skip reasons, engine heartbeat) is kept s
 `logs/automations_status.json`. See manual/AUTOMATIONS.md.
 
 ## config/floorplan.json
-The main dashboard view: a drawing of the apartment (`assets/floorplan.svg`) with live readings and
-clickable controls laid over it. The drawing is a dumb backdrop with no ids - it is maintained by
+The main dashboard view: your own drawing of the apartment (`assets/floorplan.svg`, which you
+export from any floorplan tool) with live readings and clickable controls laid over it. The drawing is a dumb backdrop with no ids - it is maintained by
 drawing - and this file says what sits on top of it and what each thing is bound to - it is maintained
 by typing. Neither job requires touching the other file. Served by `/api/floorplan`, drawn by
 `assets/floorplan.html`, and re-read on every poll, so an edit takes effect with no restart and no

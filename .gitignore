@@ -4,4 +4,6 @@ __pycache__/
 *.pyc
 config/automations.json
 config/floorplan.json
+assets/floorplan.svg
+designs/
 logs/

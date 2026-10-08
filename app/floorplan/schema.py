@@ -87,7 +87,13 @@ STATE_UNSENSORED = "unsensored"
 STATE_UNKNOWN = "unknown"
 
 DEFAULT_WALL = 16.0              # cm; a typical interior wall
-DEFAULT_OPENING_FILL = "#efe9df"  # pale floor; overridden per config
+# The two colours the renderer cannot know, because both live in the drawing:
+# what shows through a wall it has cut open (the floor) and what closes the cut
+# (the wall itself). Neither is a theme colour and neither can be derived
+# without reading the backdrop's geometry, which this design refuses to do, so
+# both are configuration. These defaults are only a starting point.
+DEFAULT_OPENING_FILL = "#efe9df"  # pale floor
+DEFAULT_WALL_STROKE = "#535e51"   # dark olive wall
 DEFAULT_STALE_AFTER = 300.0      # s; an upper bound on top of per-device rules
 DEFAULT_LABEL_SIZE = 18.0        # cm
 DEFAULT_SWITCH_FIELD = "state"
@@ -362,6 +368,9 @@ def _opening(errs, obj, out, device_config, catalog, defaults, kind):
     out["opening_fill"] = _colour(
         errs, obj, "opening_fill",
         defaults.get("opening_fill", DEFAULT_OPENING_FILL))
+    out["wall_stroke"] = _colour(
+        errs, obj, "wall_stroke",
+        defaults.get("wall_stroke", DEFAULT_WALL_STROKE))
 
     if kind == KIND_DOOR:
         out["hinge"] = _choice(errs, obj, "hinge", HINGES, "left")
@@ -457,6 +466,68 @@ def _backdrop(errs, data):
     return {"src": src, "scale": scale, "offset": offset}
 
 
+def _color_scale(errs, data):
+    """
+    Optional ``{slot: [{max, color}, ...]}``, in the shape the overview widget
+    used. Stops are tried in order and the first whose ``max`` the value does
+    not exceed wins, so a ``null`` max is the open-ended last one.
+
+    The ascending check is the point of validating this at all: an out-of-order
+    stop does not fail, it quietly shadows every stop after it, and the result
+    is a colour that is merely wrong rather than visibly broken.
+    """
+    raw = data.get("color_scale")
+    if raw is None:
+        return {}
+    if not isinstance(raw, dict):
+        errs.add('"color_scale" must be an object keyed by '
+                 f'{" or ".join(CLIMATE_SLOTS)}')
+        return {}
+
+    out = {}
+    for slot, stops in raw.items():
+        where = f'"color_scale.{slot}"'
+        if slot not in CLIMATE_SLOTS:
+            errs.add(f'{where}: unknown slot; only {" and ".join(CLIMATE_SLOTS)} '
+                     f'are coloured')
+            continue
+        if not isinstance(stops, list) or not stops:
+            errs.add(f"{where} must be a non-empty list of stops")
+            continue
+
+        cleaned, previous, seen_open_end = [], None, False
+        for i, stop in enumerate(stops):
+            at = f"{where} stop #{i + 1}"
+            if not isinstance(stop, dict):
+                errs.add(f"{at} must be an object with \"max\" and \"color\"")
+                continue
+            colour = _colour(errs, stop, "color", None)
+            if colour is None:
+                errs.add(f"{at} needs a \"color\"")
+                continue
+            top = stop.get("max")
+            if top is not None and not is_number(top):
+                errs.add(f"{at}: \"max\" must be a number or null, got {top!r}")
+                continue
+            if seen_open_end:
+                errs.add(f"{at} comes after a stop with \"max\": null, "
+                         f"so it can never be reached")
+                continue
+            if top is None:
+                seen_open_end = True
+            else:
+                top = float(top)
+                if previous is not None and top <= previous:
+                    errs.add(f"{at}: \"max\" {top:g} is not above the previous "
+                             f"stop's {previous:g}; stops must ascend")
+                    continue
+                previous = top
+            cleaned.append({"max": top, "color": colour})
+        if cleaned:
+            out[slot] = cleaned
+    return out
+
+
 def _defaults(errs, data):
     raw = data.get("defaults") or {}
     if not isinstance(raw, dict):
@@ -465,6 +536,7 @@ def _defaults(errs, data):
     return {
         "wall": _number(errs, raw, "wall", default=DEFAULT_WALL, minimum=1),
         "opening_fill": _colour(errs, raw, "opening_fill", DEFAULT_OPENING_FILL),
+        "wall_stroke": _colour(errs, raw, "wall_stroke", DEFAULT_WALL_STROKE),
         "stale_after_sec": _number(errs, raw, "stale_after_sec",
                                    default=DEFAULT_STALE_AFTER, minimum=0),
     }
@@ -496,6 +568,7 @@ def validate_document(data, device_config=None, catalog=None):
     viewbox = _viewbox(errs, data)
     backdrop = _backdrop(errs, data)
     defaults = _defaults(errs, data)
+    color_scale = _color_scale(errs, data)
     if viewbox is None or backdrop is None:
         return None, errs.messages
 
@@ -521,6 +594,7 @@ def validate_document(data, device_config=None, catalog=None):
         "viewbox": viewbox,
         "backdrop": backdrop,
         "defaults": defaults,
+        "color_scale": color_scale,
         "elements": elements,
     }
     return config, errs.messages
@@ -535,8 +609,10 @@ def empty_document():
         "defaults": {
             "wall": DEFAULT_WALL,
             "opening_fill": DEFAULT_OPENING_FILL,
+            "wall_stroke": DEFAULT_WALL_STROKE,
             "stale_after_sec": DEFAULT_STALE_AFTER,
         },
+        "color_scale": {},
         "elements": [],
     }
 

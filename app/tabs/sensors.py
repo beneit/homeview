@@ -12,6 +12,7 @@ from datetime import datetime, timezone, timedelta
 import pytz
 from dash import html, dcc, Input, Output, State, dash_table, no_update
 
+from app.automation.schema import bool_labels
 from app.util.influxdb import get_latest_reading
 
 logger = logging.getLogger(__name__)
@@ -197,7 +198,13 @@ def register_sensors_callbacks(app, client, sensor_config, influx_org, timezone_
                 if isinstance(value, float):
                     display_val = f"{value:.2f}"
                 elif isinstance(value, bool):
-                    display_val = "closed" if value else "open"
+                    # Not "closed" if value else "open": which boolean a
+                    # contact sensor reports for a shut window depends on the
+                    # device and on how its magnet was mounted, so the labels
+                    # belong to the device. Hardcoding them here made this tab
+                    # and the automations editor capable of disagreeing about
+                    # the same reading, which is exactly what happened.
+                    display_val = bool_labels(cfg, field)[value]
                 else:
                     display_val = str(value)
                 value_str = f"{display_val} {unit}" if unit not in ("bool", "count", "lqi", "12BitADC") else display_val

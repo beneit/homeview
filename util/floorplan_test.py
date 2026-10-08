@@ -25,6 +25,7 @@ import time
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
+from app.automation.schema import bool_labels
 from app.automation.state import WorldState, field_catalog
 from app.floorplan import live, schema, store
 
@@ -63,7 +64,8 @@ FRAME = {
     "version": 1,
     "viewbox": [0, 0, 1000, 800],
     "backdrop": {"src": "floorplan.svg", "scale": 100, "offset": [-10, 20]},
-    "defaults": {"wall": 16, "opening_fill": "#eee9df", "stale_after_sec": 300},
+    "defaults": {"wall": 16, "opening_fill": "#eee9df", "wall_stroke": "#535e51",
+                 "stale_after_sec": 300},
 }
 
 
@@ -193,18 +195,65 @@ def test_defaults():
     section("Defaults are resolved once, by the validator")
 
     element, _ = one([{"kind": "door", "at": [10, 10], "angle": 0, "length": 80}])
-    check("wall and opening_fill fall back to the document defaults",
-          element["wall"] == 16 and element["opening_fill"] == "#eee9df", element)
+    check("wall, opening_fill and wall_stroke fall back to the defaults",
+          element["wall"] == 16 and element["opening_fill"] == "#eee9df"
+          and element["wall_stroke"] == "#535e51", element)
 
     element, _ = one([{"kind": "door", "at": [10, 10], "angle": 0, "length": 80,
-                       "wall": 26, "opening_fill": "#123456"}])
+                       "wall": 26, "opening_fill": "#123456",
+                       "wall_stroke": "#abcdef"}])
     check("per-element overrides win",
-          element["wall"] == 26 and element["opening_fill"] == "#123456", element)
+          element["wall"] == 26 and element["opening_fill"] == "#123456"
+          and element["wall_stroke"] == "#abcdef", element)
+
+    # Both colours come from the drawing, so neither can be derived and both
+    # must survive to the renderer on every opening.
+    config, _ = schema.validate_document(document([
+        {"kind": "window", "at": [10, 10], "angle": 0, "length": 100},
+        {"kind": "door", "at": [20, 20], "angle": 90, "length": 80},
+    ]), DEVICES, CATALOG)
+    check("every opening carries both drawing colours",
+          all(e.get("opening_fill") and e.get("wall_stroke")
+              for e in config["elements"]), config["elements"])
 
     element, _ = one([{"kind": "door", "at": [123.4, 56.7], "angle": 0,
                        "length": 80}])
     check("an id is derived when none is given", element["id"] == "door_123_57",
           element["id"])
+
+
+def test_color_scale():
+    section("The temperature colour scale")
+
+    config, errors = schema.validate_document(dict(FRAME, elements=[], color_scale={
+        "temperature": [{"max": 18, "color": "#4a90d9"},
+                        {"max": 25, "color": "#e8932a"},
+                        {"max": None, "color": "#8a1c1c"}]}), DEVICES, CATALOG)
+    check("a well-formed scale loads",
+          config is not None and len(config["color_scale"]["temperature"]) == 3, errors)
+
+    config, errors = schema.validate_document(dict(FRAME, elements=[]), DEVICES, CATALOG)
+    check("the scale is optional", config is not None and config["color_scale"] == {},
+          errors)
+
+    # An out-of-order stop does not fail, it silently shadows every stop after
+    # it -- so the result is a colour that is merely wrong, which is the kind
+    # of mistake nobody finds by looking.
+    _, errors = schema.validate_document(dict(FRAME, elements=[], color_scale={
+        "temperature": [{"max": 25, "color": "#e8932a"},
+                        {"max": 18, "color": "#4a90d9"}]}), DEVICES, CATALOG)
+    check("stops that do not ascend are reported",
+          any("ascend" in e for e in errors), errors)
+
+    _, errors = schema.validate_document(dict(FRAME, elements=[], color_scale={
+        "temperature": [{"max": None, "color": "#8a1c1c"},
+                        {"max": 18, "color": "#4a90d9"}]}), DEVICES, CATALOG)
+    check("a stop after the open-ended one is reported as unreachable",
+          any("never be reached" in e for e in errors), errors)
+
+    _, errors = schema.validate_document(dict(FRAME, elements=[], color_scale={
+        "pressure": [{"max": None, "color": "#fff"}]}), DEVICES, CATALOG)
+    check("an unknown slot is reported", any("pressure" in e for e in errors), errors)
 
 
 def test_polarity():
@@ -228,6 +277,24 @@ def test_polarity():
                                   {"node": "aqara_default", "field": "contact"})
     check("the same raw value reads closed on the other sensor",
           state == schema.STATE_CLOSED, state)
+
+    # The invariant that matters, and the one that was broken once: the word
+    # the drawing renders and the word the automations editor prints are the
+    # same word, because both come from bool_labels(). A view that derives
+    # "open" for itself can disagree with every other view about the same
+    # reading, and the one that is wrong is never the one being looked at.
+    agreed = True
+    for node in ("aqara_open_true", "aqara_default"):
+        for raw in (True, False):
+            world.set(node, "contact", raw)
+            drawn, _ = live.opening_state(world, DEVICES,
+                                          {"node": node, "field": "contact"})
+            printed = bool_labels(DEVICES[node], "contact")[raw]
+            if drawn != printed:
+                agreed = False
+                check(f"disagreement on {node} contact={raw}", False,
+                      f"drawing says {drawn!r}, editor says {printed!r}")
+    check("the drawing and the editor always say the same word", agreed)
 
 
 def test_states():
@@ -369,12 +436,21 @@ def test_store():
 
 
 def test_real_config():
-    section("The configuration this installation actually uses")
+    """
+    Validate this machine's own config, if it has one.
+
+    config/floorplan.json and config/devices.json describe one particular
+    apartment, so they are not in the repository and a fresh clone has neither.
+    Skipping is the normal result there; everything above still runs.
+    """
+    section("This installation's own configuration")
 
     path = os.path.join("config", "floorplan.json")
     devices_path = os.path.join("config", "devices.json")
     if not (os.path.exists(path) and os.path.exists(devices_path)):
-        print("  --   skipped (run from the repository root)")
+        print("  --   skipped: no config/floorplan.json and config/devices.json "
+              "here yet\n       (expected on a fresh clone; run from the "
+              "repository root once you have them)")
         return
 
     with open(devices_path, encoding="utf-8") as f:
@@ -414,9 +490,9 @@ def test_real_config():
 # ---------------------------------------------------------------------- #
 def main():
     print("Floorplan checks")
-    for test in (test_frame, test_bindings, test_defaults, test_polarity,
-                 test_states, test_climate_payload, test_switch_payload,
-                 test_store, test_real_config):
+    for test in (test_frame, test_bindings, test_defaults, test_color_scale,
+                 test_polarity, test_states, test_climate_payload,
+                 test_switch_payload, test_store, test_real_config):
         test()
 
     failed = [name for name, ok, _ in RESULTS if not ok]

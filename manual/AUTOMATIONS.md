@@ -206,19 +206,25 @@ on the device and on where its magnet was mounted. Zigbee2MQTT's convention is
 only a convention, and getting it backwards means your automation fires at
 exactly the wrong moment.
 
-So the labels are per device, in `devices.json`:
+**Start by assuming the convention is right.** It usually is, and a
+`contact`-class device follows it with nothing configured at all — most
+installations never need an override.
+
+Only a sensor that is genuinely mounted the other way round needs this, and
+only after you have checked, not because the labels looked odd:
 
 ```json
-"aqara_door_1": {
+"some_backwards_sensor": {
   "device_class": "contact",
   "value_labels": { "contact": { "true": "open", "false": "closed" } },
   ...
 }
 ```
 
-Without that block, a `contact`-class device uses the convention above. The
-override changes the labels everywhere at once: the editor's dropdown, the
-summaries on the cards, and the engine's log lines.
+The override changes the labels everywhere at once: the editor's dropdown, the
+summaries on the cards, the Sensors tab, the floorplan, and the engine's log
+lines. So does getting it wrong — which is the good news, because a window
+drawn backwards on the dashboard is how you find out.
 
 **To check which way round a sensor is**, open the editor, pick that sensor's
 `contact` field, and read the line underneath while you open the window:
@@ -226,6 +232,9 @@ summaries on the cards, and the engine's log lines.
 ```
 currently open (contact = true, 2s ago)
 ```
+
+If that says `open` while the window is shut, the labels are backwards. Fix
+them here rather than anywhere downstream — every view reads this one place.
 
 The raw value is shown next to the label precisely so this is a five-second
 check rather than an inference from a trigger that fired at the wrong time.

@@ -236,6 +236,7 @@ def payload(config, world, device_config, config_version, load_errors=(),
         "viewbox": config["viewbox"],
         "backdrop": backdrop_payload(config["backdrop"], assets_dir),
         "defaults": config["defaults"],
+        "color_scale": config.get("color_scale") or {},
         "load_errors": list(load_errors),
         "elements": [element_payload(e, world, device_config)
                      for e in config["elements"]],
