@@ -97,6 +97,9 @@
 <script>
 // Refresh interval (seconds) is handed to the iframe via ?refresh=NN.
 var REFRESH_SEC = parseInt(new URLSearchParams(location.search).get('refresh') || '30', 10);
+// Relative, because this page is served one folder below wherever the API
+// is mounted: /assets/ under Dash, /app/widgets/ for the new frontend.
+var API = '../api/';
 
 function colorFor(scale, value) {
   if (!scale || value === null || value === undefined) return null;
@@ -172,12 +175,15 @@ function cell(text, cls) {
 }
 
 function load() {
-  fetch('/api/overview')
-    .then(function (r) { return r.json(); })
+  fetch(API + 'overview')
+    .then(function (r) {
+      if (!r.ok) throw new Error('HTTP ' + r.status);
+      return r.json();
+    })
     .then(render)
     .catch(function (e) {
       document.getElementById('updated').innerHTML =
-        '<span class="error">Could not reach /api/overview</span>';
+        '<span class="error">Could not reach ' + API + 'overview</span>';
     });
 }
 

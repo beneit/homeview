@@ -37,12 +37,14 @@ version string), and the live parts -- the "last fired" line -- are updated in
 place, the same approach ``actuators.py`` takes for its buttons.
 """
 
-import json
 import logging
 
 import pytz
 from dash import ALL, Input, Output, State, ctx, dcc, html, no_update
 
+# run_now, config_version and the meta decision moved to app/api/automations.py
+# (the new frontend's backend); they are re-exported here until this tab goes.
+from app.api.automations import config_version, meta_state, run_now  # noqa: F401
 from app.automation import schema, status as status_file
 from app.automation.state import field_catalog
 from app.automation.store import DEFAULT_PATH as DEFAULT_CONFIG_PATH
@@ -52,7 +54,6 @@ from app.tabs.ui import (
     BTN_OFF, BTN_ON, BTN_SUBTLE, CARD_STYLE, COLOR_AMBER, COLOR_MUTED,
     META_STYLE, NAME_STYLE, SECTION_NOTE_STYLE, ago,
 )
-from app.util.zigbee import dispatch_specs
 
 logger = logging.getLogger(__name__)
 
@@ -76,28 +77,22 @@ def meta_line(automation, entry, local_tz=None):
     """
     The grey (or amber) line under an automation's summary.
 
-    A skip that is more recent than the last fire wins, because it is the thing
-    the user needs to know: the automation tried to run and something stopped
-    it. The reason comes from the engine, which is the only party that knows.
+    Which line it is -- a skip more recent than the last fire wins -- is
+    decided by :func:`app.api.automations.meta_state`, shared with api/
+    automations; this only phrases it.
     """
-    last_fired = entry.get("last_fired")
-    skipped = entry.get("last_skipped") or {}
-    skipped_at = skipped.get("at")
-
-    if skipped_at and (not last_fired or skipped_at >= last_fired):
-        return (f"⚠ skipped {ago(skipped_at, local_tz)} — {skipped.get('reason', '')}",
+    meta = meta_state(automation, entry)
+    if meta["kind"] == "skipped":
+        return (f"⚠ skipped {ago(meta['at'], local_tz)} — {meta['reason']}",
                 dict(META_STYLE, color=COLOR_AMBER))
-
-    if last_fired:
-        count = entry.get("fire_count") or 0
+    if meta["kind"] == "fired":
+        count = meta["count"]
         times = "once" if count == 1 else f"{count} times"
-        detail = entry.get("last_detail") or ""
-        text = f"last fired {ago(last_fired, local_tz)} · {times}"
-        if detail:
-            text += f" · {detail}"
+        text = f"last fired {ago(meta['at'], local_tz)} · {times}"
+        if meta["detail"]:
+            text += f" · {meta['detail']}"
         return text, META_STYLE
-
-    if not automation.get("enabled"):
+    if meta["kind"] == "off":
         return "switched off", META_STYLE
     return "has not fired yet", META_STYLE
 
@@ -224,20 +219,6 @@ def render_problems(status, store_errors=()):
     return "\n".join(lines), BANNER_ERROR
 
 
-def config_version(automations):
-    """
-    A cheap string that changes when the *structure* of the list does.
-
-    Used to decide whether the cards need rebuilding: everything a card shows
-    except its live "last fired" line is in here.
-    """
-    return json.dumps([
-        [a.get("id"), a.get("name"), a.get("enabled"),
-         a.get("trigger"), a.get("conditions"), a.get("actions")]
-        for a in automations
-    ], sort_keys=True)
-
-
 # ---------------------------------------------------------------------- #
 #  Callback cores                                                        #
 # ---------------------------------------------------------------------- #
@@ -275,38 +256,6 @@ def meta_for_ids(automations, status, auto_ids, local_tz=None):
         texts.append(text)
         styles.append(style)
     return texts, styles
-
-
-def run_now(automation, zigbee_client, device_config=None):
-    """
-    Fire an automation's actions, ignoring its trigger and condition.
-
-    Deliberately bypasses both: the point is to check that the actions do what
-    you meant while you are setting them up. This does not involve the engine
-    at all -- an action is a devices.json command spec and the webservice has
-    its own Zigbee client -- and the engine's own schedule is unaffected.
-
-    Returns:
-        tuple: ``(ran, message)``.
-    """
-    if zigbee_client is None:
-        return False, "No Zigbee connection is configured."
-    if not zigbee_client.connected:
-        return False, "Not connected to Zigbee2MQTT — cannot send commands."
-    actions = automation.get("actions") or []
-    described = schema.describe_actions(actions, device_config)
-    try:
-        sent = dispatch_specs(zigbee_client, device_config or {}, actions,
-                              source=f"Run now: automation "
-                                     f"{automation.get('name')!r}")
-    except Exception as e:
-        logger.error(f"Run now failed for {automation.get('id')}: {e}",
-                     exc_info=True)
-        return False, f"Failed: {e}"
-    if not sent:
-        return False, f"Nothing was sent — check the targets of {described}."
-    return True, (f"Ran {automation.get('name')!r}: {described} "
-                  f"({sent} command(s)).")
 
 
 def apply_action(store, trigger, clicked, zigbee_client=None, device_config=None):

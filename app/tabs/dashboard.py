@@ -17,16 +17,19 @@ downsample target all come from ``config/dashboard.json`` ("dashboard.plots").
 """
 
 import logging
-import warnings
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timezone
 
 import pytz
-import pandas as pd
 import plotly.graph_objects as go
 from dash import html, dcc, Input, Output, State, ctx, no_update
-from influxdb_client.client.warnings import MissingPivotFunction
 
-warnings.simplefilter("ignore", MissingPivotFunction)
+# The range rules and the query moved to app/api/dashboard.py, which serves
+# them to the new frontend as api/series. This tab calls the same functions
+# until it is deleted, so the two cannot disagree in the meantime.
+from app.api.dashboard import (
+    local_input_to_utc_iso, parse_relative_seconds, plotly_range_to_utc_iso,
+    query_bucket, query_earliest_utc, resolve_window,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -124,9 +127,7 @@ def get_layout(theme, cfg):
 
 def _parse_relative_seconds(value):
     """'-24h' -> 86400 (seconds). Supports m/h/d/w."""
-    units = {"m": 60, "h": 3600, "d": 86400, "w": 604800}
-    value = value.strip().lstrip("-")
-    return int(value[:-1]) * units[value[-1]]
+    return parse_relative_seconds(value)
 
 
 def register_dashboard_callbacks(app, client, sensors, org, theme, cfg):
@@ -156,89 +157,21 @@ def register_dashboard_callbacks(app, client, sensors, org, theme, cfg):
     # ---------- range resolution helpers ----------
     def _query_earliest_utc():
         """Earliest timestamp across all sensor buckets (for the 'All' preset)."""
-        earliest = None
-        for _node, c in sensors.items():
-            bucket = c.get("bucket")
-            if not bucket:
-                continue
-            q = (
-                f'from(bucket: "{bucket}") |> range(start: 0) |> first() '
-                f'|> keep(columns: ["_time"])'
-            )
-            try:
-                tables = query_api.query(q, org=org)
-                times = [rec.get_time() for t in tables for rec in t.records]
-                if times:
-                    cand = min(times)
-                    earliest = cand if earliest is None else min(earliest, cand)
-            except Exception as e:
-                logger.debug(f"earliest lookup failed for {bucket}: {e}")
-        return earliest
+        return query_earliest_utc(query_api, org, sensors)
 
     def _resolve_window(store, resolve_all=True):
-        """
-        Turn the store into concrete bounds.
-
-        Returns dict with:
-            flux_start / flux_stop : strings to drop straight into Flux range()
-                                     (flux_stop None -> Flux defaults to now())
-            abs_start / abs_stop   : tz-aware UTC datetimes (for axis pinning)
-            span_seconds           : displayed span, drives aggregation
-        """
-        now = datetime.now(timezone.utc)
-        store = store or {"mode": "relative", "value": default_range}
-
-        if store.get("mode") == "absolute":
-            start = datetime.strptime(store["start"], "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc)
-            stop = datetime.strptime(store["stop"], "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc)
-            return {
-                "flux_start": store["start"],
-                "flux_stop": store["stop"],
-                "abs_start": start,
-                "abs_stop": stop,
-                "span_seconds": max((stop - start).total_seconds(), 1.0),
-            }
-
-        value = store.get("value", default_range)
-        if value in ("0", "all"):
-            earliest = _query_earliest_utc() if resolve_all else None
-            start = earliest if earliest is not None else now - timedelta(days=30)
-            return {
-                "flux_start": "0",
-                "flux_stop": None,
-                "abs_start": start,
-                "abs_stop": now,
-                "span_seconds": max((now - start).total_seconds(), 1.0),
-            }
-
-        span = _parse_relative_seconds(value)
-        return {
-            "flux_start": value,
-            "flux_stop": None,
-            "abs_start": now - timedelta(seconds=span),
-            "abs_stop": now,
-            "span_seconds": span,
-        }
+        """Turn the store into concrete bounds; see app.api.dashboard.resolve_window."""
+        return resolve_window(store, default_range,
+                              earliest_fn=_query_earliest_utc if resolve_all else None)
 
     # ---------- local <-> utc string helpers ----------
     def _local_input_to_utc_iso(s):
         """'2025-06-18T10:30' (local wall clock) -> '...Z' UTC iso."""
-        for fmt in ("%Y-%m-%dT%H:%M:%S", "%Y-%m-%dT%H:%M"):
-            try:
-                naive = datetime.strptime(s, fmt)
-                break
-            except ValueError:
-                naive = None
-        if naive is None:
-            raise ValueError(f"unparseable datetime-local value: {s}")
-        aware = local_tz.localize(naive)
-        return aware.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        return local_input_to_utc_iso(s, local_tz)
 
     def _plotly_range_to_utc_iso(s):
         """Plotly relayout range value (naive local string) -> '...Z' UTC iso."""
-        naive = pd.to_datetime(s).to_pydatetime().replace(tzinfo=None)
-        aware = local_tz.localize(naive)
-        return aware.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        return plotly_range_to_utc_iso(s, local_tz)
 
     def _utc_iso_to_local_input(iso):
         dt = datetime.strptime(iso, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc)
@@ -333,31 +266,8 @@ def register_dashboard_callbacks(app, client, sensors, org, theme, cfg):
 
     # ---------- query helper ----------
     def _query_bucket(bucket, fields_needed, win, read_interval):
-        field_filter = " or ".join([f'r._field == "{f}"' for f in fields_needed])
-        if win["flux_stop"]:
-            rng = f'range(start: {win["flux_start"]}, stop: {win["flux_stop"]})'
-        else:
-            rng = f'range(start: {win["flux_start"]})'
-
-        agg_seconds = int(win["span_seconds"] // target_points)
-        query = (
-            f'from(bucket: "{bucket}")\n'
-            f'  |> {rng}\n'
-            f'  |> filter(fn: (r) => {field_filter})'
-        )
-        if agg_seconds >= 1 and agg_seconds > 1.5 * read_interval:
-            query += f'\n  |> aggregateWindow(every: {agg_seconds}s, fn: mean, createEmpty: false)'
-
-        df = query_api.query_data_frame(org=org, query=query)
-        if isinstance(df, list):
-            if not df:
-                return None
-            df = pd.concat(df)
-        if df is None or df.empty:
-            return None
-        # convert to naive local time so it lines up with the pinned axis range
-        df["_time"] = pd.to_datetime(df["_time"]).dt.tz_convert(local_tz).dt.tz_localize(None)
-        return df
+        return query_bucket(query_api, org, bucket, fields_needed, win,
+                            target_points, read_interval, local_tz)
 
     # ---------- callback 3: store / interval / field -> all figures ----------
     @app.callback(

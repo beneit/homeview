@@ -300,8 +300,13 @@ function setSlider(id, value) {
 function pullLive() {
   var status = document.getElementById('pullStatus');
   status.textContent = 'Fetching\u2026';
-  fetch('/api/advisor')
-    .then(function (r) { return r.json(); })
+  // Relative, because this page is served one folder below wherever the API
+  // is mounted: /assets/ under Dash, /app/widgets/ for the new frontend.
+  fetch('../api/advisor')
+    .then(function (r) {
+      if (!r.ok) throw new Error('HTTP ' + r.status);
+      return r.json();
+    })
     .then(function (d) {
       if (d.indoor) { setSlider('inT', d.indoor.temp); setSlider('inRH', d.indoor.rh); }
       if (d.outdoor) { setSlider('outT', d.outdoor.temp); setSlider('outRH', d.outdoor.rh); }
@@ -310,7 +315,7 @@ function pullLive() {
         ' \u2014 slide to edit.';
     })
     .catch(function () {
-      status.textContent = 'Could not reach /api/advisor \u2014 using manual values.';
+      status.textContent = 'Could not reach ../api/advisor \u2014 using manual values.';
     });
 }
 

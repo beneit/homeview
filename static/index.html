@@ -1,0 +1,27 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Homeview</title>
+<link rel="stylesheet" href="css/app.css">
+<!-- Vendored, so the dashboard works on the LAN without the internet.
+     A classic script (not a module): it defines the global Plotly. -->
+<script src="vendor/plotly.min.js" defer></script>
+<script type="module" src="js/main.js"></script>
+</head>
+<body>
+<div class="shell">
+  <aside class="sidebar">
+    <h2 class="brand">🏠 Dashboard</h2>
+    <nav id="nav"></nav>
+  </aside>
+  <main class="content">
+    <!-- The demo banner goes here (build step 10). -->
+    <div id="demo-banner" hidden></div>
+    <div id="shell-status" class="banner warn" hidden></div>
+    <div id="main"></div>
+  </main>
+</div>
+</body>
+</html>

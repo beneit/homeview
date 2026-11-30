@@ -216,6 +216,11 @@ def backdrop_payload(backdrop, assets_dir="assets"):
     The ``?v=<mtime>`` buster is why re-exporting the drawing does not need a
     hard refresh: the file name never changes, so without it the browser would
     keep serving the cached copy of a floorplan you have just redrawn.
+
+    The URL is relative to the floorplan widget's page, because the drawing is
+    always served next to it: ``/assets/`` under Dash, ``/app/widgets/`` for
+    the new frontend, a sub-path on GitHub Pages for the demo. An absolute
+    ``/assets/...`` would only be right in the first of those.
     """
     out = dict(backdrop)
     src = backdrop.get("src", "")
@@ -224,7 +229,7 @@ def backdrop_payload(backdrop, assets_dir="assets"):
         version = str(os.stat(os.path.join(assets_dir, src)).st_mtime_ns)
     except OSError:
         logger.warning(f"floorplan backdrop {src!r} not found under {assets_dir}/")
-    out["url"] = f"/{assets_dir}/{src}" + (f"?v={version}" if version else "")
+    out["url"] = src + (f"?v={version}" if version else "")
     return out
 
 

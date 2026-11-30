@@ -12,6 +12,7 @@ from datetime import datetime, timezone, timedelta
 import pytz
 from dash import html, dcc, Input, Output, State, dash_table, no_update
 
+from app.api.sensors import battery_value
 from app.automation.schema import bool_labels
 from app.util.influxdb import get_latest_reading
 
@@ -23,17 +24,8 @@ LOOKBACK = "-24h"
 STALE_MINUTES = 15
 
 
-def _battery_value(readings, measurements):
-    """
-    Return the battery reading (value, unit) or (None, None).
-    Handles both BLE ("Battery") and zigbee ("battery") naming.
-    """
-    for field, unit in measurements.items():
-        if field.lower() == "battery":
-            entry = readings.get(field)
-            if entry:
-                return entry["value"], unit
-    return None, None
+# Moved to app/api/sensors.py (api/sensors); used here until this tab goes.
+_battery_value = battery_value
 
 
 def _format_time(iso_str, local_tz):

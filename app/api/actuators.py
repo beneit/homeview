@@ -1,0 +1,151 @@
+"""
+Actuator routes: what the plugs and remotes are doing, and switching a plug.
+
+    GET  api/actuators       plugs and remotes, from the Zigbee client's cache
+    POST api/actuators/set   {"target": "plug_1", "command": "toggle"}
+
+State comes from the shared :class:`~app.util.zigbee.ZigbeeClient` cache, which
+Zigbee2MQTT refreshes on every change, whoever caused it -- this page, the
+remote, or the button on the plug. Polling it costs no database query.
+"""
+
+import logging
+import time
+
+from flask import Blueprint
+
+from app.api.common import body_json, fail, ok, requires, services
+from app.util.zigbee import dispatch_specs
+
+logger = logging.getLogger(__name__)
+
+bp = Blueprint("actuators", __name__)
+
+# If Zigbee2MQTT's availability feature is off, treat silence this long as offline.
+STALE_AFTER_SECONDS = 15 * 60
+# How long POST set waits for Zigbee2MQTT to echo the new state, so the answer
+# can carry the real state instead of a guess.
+ACK_WAIT_SECONDS = 1.0
+COMMANDS = ("on", "off", "toggle")
+
+SWITCH_ON, SWITCH_OFF = "on", "off"
+SWITCH_OFFLINE, SWITCH_UNKNOWN = "offline", "unknown"
+
+
+def switch_state(zigbee_client, node):
+    """``on`` / ``off`` / ``offline`` / ``unknown``: what the pill shows."""
+    online = zigbee_client.is_online(node, stale_after=STALE_AFTER_SECONDS)
+    if online is False:
+        return SWITCH_OFFLINE
+    raw = str(zigbee_client.get_state(node).get("state", "")).upper()
+    if raw == "ON":
+        return SWITCH_ON
+    if raw == "OFF":
+        return SWITCH_OFF
+    return SWITCH_UNKNOWN
+
+
+def telemetry(state):
+    """The short readings under a plug's name: power, voltage, energy, link."""
+    bits = []
+    for key, fmt in (("power", "{:.1f} W"), ("voltage", "{:.0f} V"),
+                     ("energy", "{:.2f} kWh"), ("linkquality", "lqi {:.0f}")):
+        value = state.get(key)
+        if isinstance(value, (int, float)) and not isinstance(value, bool):
+            bits.append(fmt.format(value))
+    return bits
+
+
+def actuator_entry(zigbee_client, node, cfg):
+    snap = zigbee_client.snapshot(node)
+    return {
+        "node": node,
+        "name": cfg.get("name", node),
+        "switch": switch_state(zigbee_client, node),
+        "telemetry": telemetry(snap["state"]),
+        "last_seen": snap["last_seen"],
+    }
+
+
+def remote_entry(zigbee_client, node, cfg):
+    snap = zigbee_client.snapshot(node)
+    state = snap["state"]
+    battery = state.get("battery")
+    return {
+        "node": node,
+        "name": cfg.get("name", node),
+        "online": zigbee_client.is_online(node) is not False,
+        "last_action": state.get("action") or None,
+        "last_seen": snap["last_seen"],
+        "battery_text": (f"{battery:.0f} %" if isinstance(battery, (int, float))
+                         and not isinstance(battery, bool) else "—"),
+        "mapped": len(cfg.get("actions") or {}),
+    }
+
+
+@bp.route("/actuators")
+def actuators():
+    """
+    Plugs and remotes.
+
+    ``devices`` is the original raw form (kept for scripts); ``actuators``
+    and ``remotes`` are what the Actuators tab draws.
+    """
+    svc = services()
+    zc = svc.zigbee_client
+    if zc is None:
+        return ok(connected=False, devices=[], actuators=[], remotes=[])
+
+    devices = []
+    for node, cfg in {**svc.actuator_config, **svc.remote_config}.items():
+        snap = zc.snapshot(node)
+        devices.append({
+            "node": node,
+            "name": cfg.get("name", node),
+            "role": cfg.get("role"),
+            "online": snap["online"],
+            "last_seen": snap["last_seen"],
+            "state": snap["state"],
+        })
+    return ok(
+        connected=bool(zc.connected),
+        devices=devices,
+        actuators=[actuator_entry(zc, n, c) for n, c in svc.actuator_config.items()],
+        remotes=[remote_entry(zc, n, c) for n, c in svc.remote_config.items()],
+    )
+
+
+@bp.route("/actuators/set", methods=["POST"])
+@requires("zigbee")
+def actuators_set():
+    """
+    Switch a plug.
+
+    Only ``role: actuator`` devices, through the same dispatcher the remote's
+    buttons and the automations use -- one path from an intention to an MQTT
+    publish. The answer waits briefly for the plug's echo and carries the
+    resulting state.
+    """
+    svc = services()
+    body = body_json()
+    target = body.get("target")
+    command = str(body.get("command", "toggle")).strip().lower()
+
+    if target not in svc.actuator_config:
+        return fail(f"{target!r} is not an actuator", 403)
+    if command not in COMMANDS:
+        return fail(f"unknown command {command!r}; use on, off or toggle")
+
+    zc = svc.zigbee_client
+    before = zc.get_state_time(target)
+    sent = dispatch_specs(zc, svc.device_config,
+                          [{"target": target, "command": command}],
+                          source="actuators tab")
+    if not sent:
+        return fail("command was not accepted by the broker", 502, sent=0)
+
+    deadline = time.time() + ACK_WAIT_SECONDS
+    while time.time() < deadline and zc.get_state_time(target) == before:
+        time.sleep(0.05)
+    return ok(sent=sent,
+              actuator=actuator_entry(zc, target, svc.actuator_config[target]))

@@ -53,10 +53,10 @@ import time
 
 from dash import ALL, Input, Output, State, ctx, dcc, html, no_update
 
+from app.api import automations as api_automations
 from app.automation import schema
-from app.automation.engine import evaluate_condition
 from app.automation.state import (
-    KIND_BOOL, KIND_NUMBER, KIND_ONOFF, OK, bool_labels, display_unit,
+    KIND_BOOL, KIND_NUMBER, KIND_ONOFF, bool_labels, display_unit,
     selectable_fields,
 )
 from app.tabs.ui import (
@@ -520,57 +520,34 @@ def _actions_from_widgets(actions):
 # ---------------------------------------------------------------------- #
 #  Live readouts                                                         #
 # ---------------------------------------------------------------------- #
+# The readouts are computed in app/api/automations.py, which serves them to the
+# new frontend as api/automations/preview. These wrappers give them the Dash
+# styles this editor expects, until it is deleted.
+_TONE_STYLES = {
+    api_automations.TONE_MUTED: META_STYLE,
+    api_automations.TONE_OK: dict(META_STYLE, color=COLOR_GREEN),
+    api_automations.TONE_WARN: dict(META_STYLE, color=COLOR_AMBER),
+}
+
+
 def describe_reading(world, device, field, device_config=None):
     """'21.4 °C (3s ago)' for the row the user is editing."""
-    if world is None or not device:
-        return ""
-    return world.describe(device, field)
+    return api_automations.describe_reading(world, device, field)
 
 
 def preview_condition(world, condition, device_config=None):
-    """
-    The line under the condition row.
-
-    Shows the live value either way, and -- once the row is complete enough to
-    evaluate -- whether the condition currently holds, using the engine's own
-    evaluator.
-    """
-    if world is None or not condition:
-        return "", META_STYLE
-    device, field = condition.get("device"), condition.get("field")
-    reading = world.read(device, field) if device else None
-    shown = world.describe(device, field, reading) if device else ""
-
-    result, _explanation = evaluate_condition(world, condition,
-                                              device_config=device_config)
-    if result is None:
-        return (f"currently {shown} — cannot be used until the value is "
-                f"available"), dict(META_STYLE, color=COLOR_AMBER)
-    verdict = "condition holds right now" if result else "condition does not hold right now"
-    color = COLOR_GREEN if result else COLOR_MUTED
-    if reading is not None and reading.status != OK:
-        color = COLOR_AMBER
-    return f"currently {shown} — {verdict}", dict(META_STYLE, color=color)
+    """The line under the condition row, and its style."""
+    text, tone, _holds = api_automations.preview_condition(world, condition,
+                                                           device_config)
+    return text, _TONE_STYLES[tone]
 
 
 def preview_threshold(world, device, field, direction, threshold,
                       device_config=None):
-    """The line under a threshold trigger row."""
-    if world is None or not device:
-        return "", META_STYLE
-    reading = world.read(device, field)
-    shown = world.describe(device, field, reading)
-    if threshold is None or not schema.is_number(reading.value):
-        return f"currently {shown}", META_STYLE
-    above = float(reading.value) >= float(threshold)
-    if direction == "above":
-        note = ("already above the threshold — it will fire on the next "
-                "crossing from below" if above else "below the threshold")
-    else:
-        note = ("above the threshold" if above else
-                "already below the threshold — it will fire on the next "
-                "crossing from above")
-    return f"currently {shown} — {note}", META_STYLE
+    """The line under a threshold trigger row, and its style."""
+    text, tone = api_automations.preview_threshold(world, device, field,
+                                                   direction, threshold)
+    return text, _TONE_STYLES[tone]
 
 
 # ---------------------------------------------------------------------- #

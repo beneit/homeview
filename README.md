@@ -57,3 +57,11 @@ The single device inventory. `type` is the transport (`zigbee`, `BLE`, `DHT11`),
 Services functionalities such as data visualization and machine learning use cases. Some functions and variables are
 defined in config/dashboard.json. The Actuators tab also lists the automations, with an on/off switch, a "Run now"
 button and a warning when the engine in recorder.py is not reporting.
+
+## The new frontend (`/app/`)
+The Dash frontend is being replaced by a plain HTML/JS one in `static/` (no framework, no build step), so the same
+files can also run as a static demo. Until the switch-over both run side by side: Dash at `http://<pi>:5000/`, the
+new frontend at `http://<pi>:5000/app/`. It talks to the JSON API in `app/api/`, which is mounted at `/api/...`
+(used by the widgets in `assets/` and by scripts) and at `/app/api/...`. `GET /api/capabilities` says which parts
+work right now; controls that need a missing part are greyed out. `python3 util/api_test.py` checks the API with
+no browser, broker or database. See designs/frontend-port-design.md.

@@ -1,24 +1,24 @@
 import atexit
 import json
 import logging
+import mimetypes
 import os
 import sys
 from datetime import datetime
 
 import dash
 from dash import html, Input, Output
-from flask import jsonify, request
+from flask import redirect, send_from_directory
 from influxdb_client import InfluxDBClient
 from influxdb_client.client.write_api import SYNCHRONOUS
 
-from app.automation import schema as automation_schema, status as automation_status
+from app.api import Services, register as register_api
 from app.automation.state import WorldState, cached_reader, field_catalog
 from app.automation.store import DEFAULT_PATH as AUTOMATIONS_PATH, AutomationStore
-from app.floorplan import live as floorplan_live, schema as floorplan_schema
 from app.floorplan.store import DEFAULT_PATH as FLOORPLAN_PATH, FloorplanStore
 from app.tabs import dashboard, models, system, sensors, actuators
 from app.util.influxdb import get_bucket_from_sensor, get_latest_reading
-from app.util.zigbee import ZigbeeClient, dispatch_specs
+from app.util.zigbee import ZigbeeClient
 
 
 LOG_LEVEL = os.environ.get('LOG_LEVEL', 'INFO').upper()
@@ -37,6 +37,8 @@ logging.basicConfig(
 # WERKZEUG_LOG_LEVEL=INFO to get them back when debugging the HTTP layer.
 logging.getLogger('werkzeug').setLevel(
     os.environ.get('WERKZEUG_LOG_LEVEL', 'WARNING').upper())
+
+PROJECT_ROOT = os.path.dirname(os.path.abspath(__file__))
 
 # ---------- CONFIG LOADING ----------
 with open("config/dashboard.json") as f:
@@ -197,173 +199,59 @@ BG_COLOR = "#111111" if DARK_MODE else "#ffffff"
 TEXT_COLOR = "#e0e0e0" if DARK_MODE else "#000000"
 
 
-# ---------- JSON API FOR THE MODULAR HTML COMPONENTS ----------
-# The overview and humidity-advisor widgets are standalone HTML/JS files in
-# assets/. They are completely decoupled from Python and just poll these two
-# same-origin endpoints for live readings. Presentation config (sensor order,
-# colour scale, ...) is served alongside the data so the HTML stays a dumb
-# renderer driven entirely by config/dashboard.json.
+# ---------- JSON API AND THE NEW FRONTEND ----------
+# Every JSON route lives in app/api/ as a Flask blueprint; this only hands the
+# blueprints what was built above. The API is mounted at /api (used by the
+# widgets in assets/, which call ../api/..., and by scripts) and at /app/api
+# (used by the new frontend while it runs next to Dash at /app/). See
+# designs/frontend-port-design.md.
+SERVICES = Services(
+    dashboard_config=DASHBOARD_CONFIG,
+    device_config=DEVICE_CONFIG,
+    influx_client=client,
+    influx_org=INFLUX_ORG,
+    zigbee_client=zigbee_client,
+    world=WORLD,
+    automation_store=AUTOMATION_STORE,
+    floorplan_store=FLOORPLAN_STORE,
+    catalog=FIELD_CATALOG,
+    root=PROJECT_ROOT,
+    assets_dir="assets",
+)
+register_api(dash_app.server, SERVICES)
 
-def _latest_value(bucket, field, lookback):
-    reading = get_latest_reading(client, INFLUX_ORG, bucket, [field], lookback)
-    entry = reading.get(field)
-    return entry["value"] if entry else None
-
-
-@dash_app.server.route("/api/overview")
-def api_overview():
-    ov = DASH_CFG["overview"]
-    fields = ov.get("fields", ["Temperature", "Humidity"])
-    lookback = ov.get("lookback", "-1h")
-    sensors_out = []
-    for node in ov.get("sensor_order", []):
-        cfg = SENSOR_CONFIG.get(node)
-        if not cfg:
-            logging.warning(f"overview sensor_order references unknown sensor '{node}'")
-            continue
-        readings = get_latest_reading(client, INFLUX_ORG, cfg["bucket"], fields, lookback)
-        entry = {"node": node, "name": cfg.get("name", node)}
-        for field in fields:
-            r = readings.get(field)
-            entry[field] = r["value"] if r else None
-            entry[f"{field}__time"] = r["time"] if r else None
-        sensors_out.append(entry)
-    return jsonify({
-        "sensors": sensors_out,
-        "fields": fields,
-        "color_scale": ov.get("color_scale"),
-    })
+# Some Windows installs map .js to text/plain in the registry, and browsers
+# refuse to run an ES module served that way.
+mimetypes.add_type("text/javascript", ".js")
+mimetypes.add_type("text/javascript", ".mjs")
+STATIC_DIR = os.path.join(PROJECT_ROOT, "static")
+ASSETS_DIR = os.path.join(PROJECT_ROOT, "assets")
 
 
-@dash_app.server.route("/api/advisor")
-def api_advisor():
-    adv = DASH_CFG["advisor"]
-    lookback = adv.get("lookback", "-1h")
-    indoor = SENSOR_CONFIG.get(adv["indoor_sensor"])
-    outdoor = SENSOR_CONFIG.get(adv["outdoor_sensor"])
-    
-    def pair(cfg):
-        if not cfg:
-            return {"temp": None, "rh": None}
-        return {
-            "temp": _latest_value(cfg["bucket"], "Temperature", lookback),
-            "rh": _latest_value(cfg["bucket"], "Humidity", lookback),
-        }
-    
-    return jsonify({"indoor": pair(indoor), "outdoor": pair(outdoor)})
+@dash_app.server.route("/app")
+def new_frontend_redirect():
+    # Without the trailing slash the page's relative URLs ("api/...",
+    # "js/main.js") would resolve against / instead of /app/.
+    return redirect("/app/")
 
 
-@dash_app.server.route("/api/actuators")
-def api_actuators():
-    """Live actuator state, for scripts or future standalone HTML widgets."""
-    out = []
-    for node, cfg in CONTROL_CONFIG.items():
-        snap = zigbee_client.snapshot(node)
-        out.append({
-            "node": node,
-            "name": cfg.get("name", node),
-            "role": cfg.get("role"),
-            "online": snap["online"],
-            "last_seen": snap["last_seen"],
-            "state": snap["state"],
-        })
-    return jsonify({"connected": zigbee_client.connected, "devices": out})
+@dash_app.server.route("/app/")
+def new_frontend_index():
+    return send_from_directory(STATIC_DIR, "index.html", max_age=0)
 
 
-@dash_app.server.route("/api/floorplan")
-def api_floorplan():
-    """
-    The floorplan: geometry, bindings and the current value of each of them.
-
-    Geometry and values travel together on every poll even though the geometry
-    rarely changes, because the alternative -- a separate endpoint for the
-    config -- would need the client to decide when to re-fetch it, which is the
-    same problem one level further away. ``config_version`` is what the
-    renderer actually watches: it rebuilds the overlay when that changes and
-    otherwise updates values in place, so a rebuild can never land between a
-    click on a switch and its handler.
-
-    The reload at the top is what makes editing config/floorplan.json take
-    effect without restarting the service.
-    """
-    FLOORPLAN_STORE.reload_if_changed()
-    return jsonify(floorplan_live.payload(
-        FLOORPLAN_STORE.snapshot(),
-        WORLD,
-        DEVICE_CONFIG,
-        config_version=FLOORPLAN_STORE.config_version(),
-        load_errors=FLOORPLAN_STORE.errors,
-    ))
+@dash_app.server.route("/app/widgets/<path:filename>")
+def new_frontend_widgets(filename):
+    # The widgets stay in assets/ (Dash serves that folder itself) until the
+    # switch-over; the new shell reaches them here. floorplan.svg sits next to
+    # floorplan.html, which is why the backdrop URL is relative.
+    return send_from_directory(ASSETS_DIR, filename, max_age=0)
 
 
-@dash_app.server.route("/api/floorplan/set", methods=["POST"])
-def api_floorplan_set():
-    """
-    Switch something from the drawing: ``{"target": "plug_1", "command": "toggle"}``.
+@dash_app.server.route("/app/<path:filename>")
+def new_frontend_static(filename):
+    return send_from_directory(STATIC_DIR, filename, max_age=0)
 
-    The spec format and the dispatcher are the ones the Zigbee remote's buttons
-    and the automations engine already use, so there is exactly one code path
-    from an intention to an MQTT publish -- one log format, one set of
-    validation rules, and no chance of two of them drifting apart.
-
-    Only devices that appear as a ``switch`` element in the current config may
-    be commanded. The endpoint is same-origin and unauthenticated like the rest
-    of this service, and that restriction is what keeps a dashboard from
-    doubling as a remote control for every Zigbee device in the house. It also
-    means there is no second list to prune when an element is removed.
-    """
-    FLOORPLAN_STORE.reload_if_changed()
-    body = request.get_json(silent=True) or {}
-    target = body.get("target")
-    command = str(body.get("command", "toggle")).strip().lower()
-
-    if target not in FLOORPLAN_STORE.commandable():
-        logging.warning(f"floorplan: refused command for {target!r}, "
-                        f"which is not a switch on the floorplan")
-        return jsonify({"ok": False,
-                        "error": f"{target!r} is not a switch on the floorplan"}), 403
-    if command not in floorplan_schema.SWITCH_COMMANDS:
-        return jsonify({"ok": False,
-                        "error": f"unknown command {command!r}"}), 400
-
-    sent = dispatch_specs(zigbee_client, DEVICE_CONFIG,
-                          [{"target": target, "command": command}],
-                          source="floorplan")
-    if not sent:
-        # The spec is valid, so this is the broker being unreachable rather
-        # than a bad request. Saying so lets the renderer drop the pending ring
-        # and show the failure instead of waiting for an echo that is not
-        # coming.
-        return jsonify({"ok": False, "sent": 0,
-                        "error": "command was not accepted by the broker"}), 502
-    return jsonify({"ok": True, "sent": sent,
-                    "connected": zigbee_client.connected})
-
-
-@dash_app.server.route("/api/automations")
-def api_automations():
-    """
-    Automations and what the engine has done with them.
-
-    Mirrors what the Actuators tab shows, for scripts and for checking from
-    outside the browser whether the engine is alive at all.
-    """
-    AUTOMATION_STORE.reload_if_changed()
-    status = automation_status.read_status()
-    automations = []
-    for item in AUTOMATION_STORE.snapshot():
-        automations.append({
-            **item,
-            "summary": automation_schema.summary(item, DEVICE_CONFIG),
-            "status": automation_status.automation_status(status, item["id"]),
-        })
-    return jsonify({
-        "engine_alive": status.get("engine_alive"),
-        "heartbeat_age": status.get("heartbeat_age"),
-        "config_error": status.get("config_error"),
-        "load_errors": AUTOMATION_STORE.errors,
-        "automations": automations,
-    })
 
 
 # ---------- DASHBOARD TAB LAYOUT (config-driven section order) ----------
