@@ -1,5 +1,6 @@
 __pycache__/
 *.pyc
+.idea/*
 
 config/devices.json
 config/dashboard.json
