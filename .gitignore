@@ -1,9 +1,11 @@
-config/devices.json
-config/dashboard.json
 __pycache__/
 *.pyc
+
+config/devices.json
+config/dashboard.json
 config/automations.json
 config/floorplan.json
+
 assets/floorplan.svg
 designs/
 logs/

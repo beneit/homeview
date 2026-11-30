@@ -1,5 +1,5 @@
 # homeview
- A dashboard to view and control home appliances and environmental variables.
+ A dashboard to view and control appliances and environmental variables.
 
 ## Installation Instructions
 `git clone https://github.com/beneit/homeview.git`  
@@ -31,8 +31,7 @@ Prints main.py usage pattern to console. Serves as entry point to manipulate ser
 Records devices and stores data in influxDB. All devices - sensors, actuators and remotes - are defined in
 config/devices.json. The recorder also runs the remote-control rule engine: a button press on a Zigbee scene
 remote is looked up in that remote's `actions` block and turned into commands for the mapped actuators.
-It also runs the automation engine (config/automations.json), for the same reason: it is the process
-that is always running, and it already holds the live state of every device.
+It also runs the automation engine (config/automations.json).
 
 ## config/automations.json
 Time- and sensor-driven rules that switch actuators: triggers (time of day, interval, sensor state
