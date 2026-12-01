@@ -18,7 +18,9 @@ from flask import Blueprint
 
 from app.api.common import ok, requires, services
 from app.automation.schema import bool_labels, display_unit
-from app.util.influxdb import get_latest_reading
+# The InfluxDB client is imported where it is used, not here, so that the
+# demo export (app/demo/export.py) can import this module's pure functions
+# on a machine without influxdb-client.
 
 logger = logging.getLogger(__name__)
 
@@ -133,6 +135,7 @@ def sensor_entry(node, cfg, readings, local_tz, now=None):
 @bp.route("/sensors")
 @requires("influx")
 def sensors():
+    from app.util.influxdb import get_latest_reading
     svc = services()
     local_tz = pytz.timezone(svc.timezone)
     out = []

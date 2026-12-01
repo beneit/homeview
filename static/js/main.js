@@ -28,6 +28,7 @@ const CAPABILITIES_REFRESH_MS = 30000;
 const nav = document.getElementById("nav");
 const main = document.getElementById("main");
 const status = document.getElementById("shell-status");
+const demoBanner = document.getElementById("demo-banner");
 
 let app = null;
 let current = null;            // {id, module}
@@ -78,8 +79,31 @@ function showShellStatus(caps) {
   ui.showBanner(status, caps.unreachable ? "The Pi is not reachable — showing what was last loaded." : "");
 }
 
+/**
+ * The demo says so at the top of every tab, with its build and a way to
+ * forget what this browser changed. Live, demoInfo() is null and this
+ * shows nothing.
+ */
+async function showDemoBanner() {
+  const info = await api.demoInfo();
+  if (!info) return;
+  const build = info.build || {};
+  const version = build.version || build.commit;
+  const reset = ui.h("button", {
+    class: "btn",
+    title: "Forget the switches and automation edits made in this browser",
+    onclick: async () => { await api.resetDemo(); location.reload(); },
+  }, "Reset demo");
+  ui.replace(demoBanner,
+    ui.h("span", { class: "grow" }, info.banner,
+      version ? ui.h("span", { class: "demo-build" }, ` · ${version}, built ${(build.date || "").slice(0, 10)}`) : null),
+    reset);
+  demoBanner.hidden = false;
+}
+
 async function start() {
   buildNav();
+  showDemoBanner();
   await api.refreshCapabilities();
   try {
     const config = await api.get("config");

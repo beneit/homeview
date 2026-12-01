@@ -289,6 +289,20 @@ var REFRESH_SEC = parseInt(new URLSearchParams(location.search).get('refresh') |
 // is mounted: /assets/ under Dash, /app/widgets/ for the new frontend.
 var API = '../api/';
 
+// In the static demo there is no API behind ../api/: the page embedding this
+// widget answers for it (window.homeview in js/api.js). Live -- under Dash at
+// /assets/, or in the new frontend -- this is plain fetch.
+function apiFetch(path, init) {
+  var bridge = null;
+  try {
+    bridge = window.parent !== window ? window.parent.homeview : null;
+  } catch (e) {
+    bridge = null;
+  }
+  if (bridge && bridge.mode === 'demo') return bridge.fetch(path, init || {});
+  return fetch(API + path, init);
+}
+
 var NS = 'http://www.w3.org/2000/svg';
 var PLAN = document.getElementById('plan');
 var BACKDROP = document.getElementById('backdrop');
@@ -636,7 +650,7 @@ function send(element, node) {
   setClass(node.root, 'pending', true);
   setClass(node.root, 'failed', false);
 
-  fetch(API + 'floorplan/set', {
+  apiFetch('floorplan/set', {
     method: 'POST',
     headers: {'Content-Type': 'application/json'},
     body: JSON.stringify({target: element.bind.node, command: element.command})
@@ -798,7 +812,7 @@ var inFlight = false;
 function load() {
   if (inFlight) return;
   inFlight = true;
-  fetch(API + 'floorplan')
+  apiFetch('floorplan')
     .then(function (response) {
       if (!response.ok) throw new Error('HTTP ' + response.status);
       return response.json();

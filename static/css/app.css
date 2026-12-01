@@ -52,6 +52,14 @@ body { background: var(--bg); color: var(--text); font-family: var(--font); font
 
 /* ---- banners and notes ------------------------------------------ */
 .banner { font-size: 0.8em; margin-bottom: 1em; white-space: pre-wrap; }
+.demo-banner {
+  display: flex; align-items: center; gap: 1em; margin-bottom: 1.2em; padding: 8px 14px;
+  font-size: 0.85em; color: #cfe3ff; background: #16243a; border: 1px solid #2f4f7a;
+  border-radius: 8px;
+}
+.demo-banner[hidden] { display: none; }
+.demo-banner .grow { flex: 1; }
+.demo-banner .demo-build { color: #8aa6c8; }
 .banner.warn { color: var(--amber); text-align: center; }
 .banner.error {
   color: var(--red); background: #2a1a1a; border: 1px solid var(--red);

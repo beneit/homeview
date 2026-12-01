@@ -101,6 +101,20 @@ var REFRESH_SEC = parseInt(new URLSearchParams(location.search).get('refresh') |
 // is mounted: /assets/ under Dash, /app/widgets/ for the new frontend.
 var API = '../api/';
 
+// In the static demo there is no API behind ../api/: the page embedding this
+// widget answers for it (window.homeview in js/api.js). Live -- under Dash at
+// /assets/, or in the new frontend -- this is plain fetch.
+function apiFetch(path, init) {
+  var bridge = null;
+  try {
+    bridge = window.parent !== window ? window.parent.homeview : null;
+  } catch (e) {
+    bridge = null;
+  }
+  if (bridge && bridge.mode === 'demo') return bridge.fetch(path, init || {});
+  return fetch(API + path, init);
+}
+
 function colorFor(scale, value) {
   if (!scale || value === null || value === undefined) return null;
   var stops = scale.stops || [];
@@ -175,7 +189,7 @@ function cell(text, cls) {
 }
 
 function load() {
-  fetch(API + 'overview')
+  apiFetch('overview')
     .then(function (r) {
       if (!r.ok) throw new Error('HTTP ' + r.status);
       return r.json();

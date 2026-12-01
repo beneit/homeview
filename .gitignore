@@ -7,6 +7,9 @@ config/dashboard.json
 config/automations.json
 config/floorplan.json
 
+generate_demo_files/*
+Claude outputs/*
 assets/floorplan.svg
 designs/
 logs/
+site/

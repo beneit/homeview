@@ -1,0 +1,123 @@
+{
+  "timezone": "Europe/Berlin",
+  "dashboard": {
+    "sections": [
+      "floorplan",
+      "plots"
+    ],
+    "components": {
+      "floorplan": {
+        "src": "floorplan.html",
+        "height": 660,
+        "refresh_sec": 10
+      }
+    },
+    "overview": {
+      "sensor_order": [
+        "outside",
+        "shop_floor",
+        "storage",
+        "hallway",
+        "office",
+        "bathroom"
+      ],
+      "fields": [
+        "Temperature",
+        "Humidity"
+      ],
+      "lookback": "-1h",
+      "color_scale": {
+        "field": "Temperature",
+        "stops": [
+          {
+            "max": 0,
+            "color": "#e8eef3"
+          },
+          {
+            "max": 18,
+            "color": "#4a90d9"
+          },
+          {
+            "max": 22,
+            "color": "#e8932a"
+          },
+          {
+            "max": 25,
+            "color": "#e8602a"
+          },
+          {
+            "max": 30,
+            "color": "#d32f2f"
+          },
+          {
+            "max": null,
+            "color": "#8a1c1c"
+          }
+        ]
+      }
+    },
+    "plots": {
+      "refresh_sec": 300,
+      "default_range": "-24h",
+      "target_max_points": 1500,
+      "presets": [
+        {
+          "label": "1H",
+          "value": "-1h"
+        },
+        {
+          "label": "1D",
+          "value": "-24h"
+        },
+        {
+          "label": "3D",
+          "value": "-72h"
+        },
+        {
+          "label": "1W",
+          "value": "-168h"
+        },
+        {
+          "label": "1M",
+          "value": "-720h"
+        },
+        {
+          "label": "All",
+          "value": "0"
+        }
+      ],
+      "available_fields": [
+        "Temperature",
+        "Humidity",
+        "AbsoluteHumidity",
+        "DewPoint",
+        "Battery",
+        "power",
+        "state_on"
+      ],
+      "panels": [
+        {
+          "field": "Temperature",
+          "title": "Temperature",
+          "unit": "°C"
+        },
+        {
+          "field": "Humidity",
+          "title": "Humidity",
+          "unit": "%"
+        },
+        {
+          "field": "AbsoluteHumidity",
+          "title": "Absolute humidity",
+          "unit": "g/m³"
+        },
+        {
+          "field": "power",
+          "title": "Power",
+          "unit": "W",
+          "selectable": true
+        }
+      ]
+    }
+  }
+}

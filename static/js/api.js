@@ -10,8 +10,9 @@
  *   demo: someFunction    computed in the browser (replay, simulation)
  *   demo: null            not available in the demo: the control is greyed out
  *
- * The demo half arrives with build step 10; until then every demo source is
- * null and only the live half is used.
+ * The demo's functions live in js/demo/adapters.js (replay of the exported
+ * data, simulated switches, edits kept in this browser). They are imported
+ * only when the page runs as the demo, so the live page never loads them.
  *
  * All URLs are relative, because the page may be served at /, at /app/, or
  * under a sub-path on GitHub Pages.
@@ -22,25 +23,36 @@ export { MODE };
 
 /** @typedef {{live: string, method?: string, demo: (string|Function|null)}} Route */
 
+/** A demo source computed in the browser: the function of that name in js/demo/adapters.js. */
+const adapter = (name) => async (params, body) => {
+  const adapters = await import("./demo/adapters.js");
+  return adapters[name](params || {}, body);
+};
+
 /** @type {Object<string, Route>} */
 const ROUTES = {
   capabilities:      { live: "api/capabilities",               demo: "data/capabilities.json" },
   config:            { live: "api/config",                     demo: "data/config.json" },
-  series:            { live: "api/series",                     demo: null },
-  sensors:           { live: "api/sensors",                    demo: null },
-  actuators:         { live: "api/actuators",                  demo: null },
-  actuatorSet:       { live: "api/actuators/set",              method: "POST", demo: null },
-  automations:       { live: "api/automations",                demo: null },
-  automationToggle:  { live: "api/automations/{id}/toggle",    method: "POST", demo: null },
-  automationRun:     { live: "api/automations/{id}/run",       method: "POST", demo: null },
-  automationMove:    { live: "api/automations/{id}/move",      method: "POST", demo: null },
-  automationCatalog: { live: "api/automations/catalog",        demo: null },
-  automationPreview: { live: "api/automations/preview",        method: "POST", demo: null },
-  automationCreate:  { live: "api/automations",                method: "POST", demo: null },
-  automationUpdate:  { live: "api/automations/{id}",           method: "PUT", demo: null },
-  automationDelete:  { live: "api/automations/{id}",           method: "DELETE", demo: null },
-  system:            { live: "api/system",                     demo: null },
+  series:            { live: "api/series",                     demo: adapter("series") },
+  sensors:           { live: "api/sensors",                    demo: adapter("sensors") },
+  actuators:         { live: "api/actuators",                  demo: adapter("actuators") },
+  actuatorSet:       { live: "api/actuators/set",              method: "POST", demo: adapter("actuatorSet") },
+  automations:       { live: "api/automations",                demo: adapter("automations") },
+  automationToggle:  { live: "api/automations/{id}/toggle",    method: "POST", demo: adapter("automationToggle") },
+  automationRun:     { live: "api/automations/{id}/run",       method: "POST", demo: adapter("automationRun") },
+  automationMove:    { live: "api/automations/{id}/move",      method: "POST", demo: adapter("automationMove") },
+  automationCatalog: { live: "api/automations/catalog",        demo: "data/catalog.json" },
+  automationPreview: { live: "api/automations/preview",        method: "POST", demo: adapter("automationPreview") },
+  automationCreate:  { live: "api/automations",                method: "POST", demo: adapter("automationCreate") },
+  automationUpdate:  { live: "api/automations/{id}",           method: "PUT", demo: adapter("automationUpdate") },
+  automationDelete:  { live: "api/automations/{id}",           method: "DELETE", demo: adapter("automationDelete") },
+  system:            { live: "api/system",                     demo: adapter("system") },
   systemUpdate:      { live: "api/system/update",              method: "POST", demo: null },
+  // Asked for by the widgets (through window.homeview below), not by the tabs.
+  floorplan:         { live: "api/floorplan",                  demo: adapter("floorplan") },
+  floorplanSet:      { live: "api/floorplan/set",              method: "POST", demo: adapter("floorplanSet") },
+  overview:          { live: "api/overview",                   demo: adapter("overview") },
+  advisor:           { live: "api/advisor",                    demo: adapter("advisor") },
 };
 
 /** An API answer that was not ok. `feature` is set for a 503 "not available". */
@@ -210,3 +222,60 @@ export function usable(route, feature) {
   }
   return { ok: true, reason: "" };
 }
+
+/* ------------------------------------------------------------------ *
+ *  The demo                                                           *
+ * ------------------------------------------------------------------ */
+let demoPromise = null;
+
+/**
+ * demo.json (banner, loop, build) when this copy is the demo; null live.
+ * @returns {Promise<Object|null>}
+ */
+export function demoInfo() {
+  if (MODE === "live") return Promise.resolve(null);
+  if (!demoPromise) demoPromise = fetch("demo.json").then((r) => (r.ok ? r.json() : null)).catch(() => null);
+  return demoPromise;
+}
+
+/** Forget what was switched and edited in this browser (demo only). */
+export async function resetDemo() {
+  if (MODE === "live") return;
+  const simulate = await import("./demo/simulate.js");
+  simulate.reset();
+}
+
+/*
+ * The widgets (widgets/*.html) are separate pages in iframes that fetch
+ * ../api/... themselves. In the demo there is no API, so this page answers
+ * for them: a widget calls window.parent.homeview.fetch(path, init) instead
+ * of fetch() when the parent says it is the demo, and gets a Response just
+ * as fetch would give it.
+ */
+const WIDGET_ROUTES = {
+  floorplan: "floorplan",
+  "floorplan/set": "floorplanSet",
+  overview: "overview",
+  advisor: "advisor",
+};
+
+function jsonResponse(data, status) {
+  return new Response(JSON.stringify(data), { status, headers: { "Content-Type": "application/json" } });
+}
+
+window.homeview = {
+  mode: MODE,
+  async fetch(path, init = {}) {
+    const name = WIDGET_ROUTES[path];
+    if (!name) return jsonResponse({ ok: false, error: `no such API route: ${path}` }, 404);
+    try {
+      const data = (init.method || "GET").toUpperCase() === "GET"
+        ? await get(name)
+        : await post(name, init.body ? JSON.parse(init.body) : {});
+      return jsonResponse(data, 200);
+    } catch (e) {
+      const status = e instanceof ApiError && e.status >= 200 ? e.status : 500;
+      return jsonResponse((e && e.body) || { ok: false, error: (e && e.message) || String(e) }, status);
+    }
+  },
+};

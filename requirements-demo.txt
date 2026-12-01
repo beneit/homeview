@@ -1,0 +1,8 @@
+# What the demo export (python -m app.demo.export) needs, and nothing that only
+# installs on the Pi: requirements.txt has RPi.GPIO and friends.
+# demo/generate.py (run when demo/data/raw/ is empty) needs pyyaml as well.
+pandas
+numpy
+pytz
+pyyaml
+flask

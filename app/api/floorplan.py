@@ -22,7 +22,9 @@ from flask import Blueprint
 
 from app.api.common import body_json, fail, ok, services
 from app.floorplan import live as floorplan_live, schema as floorplan_schema
-from app.util.zigbee import dispatch_specs
+# The Zigbee helpers (and with them paho-mqtt) are imported where they are
+# used, not here, so that the demo export (app/demo/export.py) can import
+# this module's pure functions on a machine without paho-mqtt.
 
 logger = logging.getLogger(__name__)
 
@@ -78,6 +80,7 @@ def floorplan_set():
     if not svc.zigbee_ok():
         return fail("not connected to Zigbee2MQTT", 503, feature="zigbee")
 
+    from app.util.zigbee import dispatch_specs
     sent = dispatch_specs(svc.zigbee_client, svc.device_config,
                           [{"target": target, "command": command}],
                           source="floorplan")

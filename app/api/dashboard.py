@@ -36,7 +36,9 @@ import pytz
 from flask import Blueprint, request
 
 from app.api.common import fail, ok, requires, services
-from app.util.influxdb import get_latest_reading
+# The InfluxDB client is imported where it is used, not here, so that the
+# demo export (app/demo/export.py) can import this module's pure functions
+# on a machine without influxdb-client.
 
 try:
     from influxdb_client.client.warnings import MissingPivotFunction
@@ -350,6 +352,7 @@ def series():
 
 
 def _latest_value(svc, bucket, field, lookback):
+    from app.util.influxdb import get_latest_reading
     reading = get_latest_reading(svc.influx_client, svc.influx_org, bucket,
                                  [field], lookback)
     entry = reading.get(field)
@@ -360,6 +363,7 @@ def _latest_value(svc, bucket, field, lookback):
 @requires("influx")
 def overview():
     """Latest readings for the overview widget, with its presentation config."""
+    from app.util.influxdb import get_latest_reading
     svc = services()
     ov = svc.dash_cfg.get("overview")
     if not ov:

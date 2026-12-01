@@ -1,0 +1,628 @@
+{
+  "version": 1,
+  "automations": [
+    {
+      "id": "shop_opening",
+      "name": "Open the shop",
+      "enabled": true,
+      "notes": "",
+      "min_interval_sec": 0,
+      "trigger": {
+        "kind": "time_of_day",
+        "at": "07:45",
+        "days": [
+          "mon",
+          "tue",
+          "wed",
+          "thu",
+          "fri",
+          "sat"
+        ]
+      },
+      "conditions": [],
+      "actions": [
+        {
+          "targets": [
+            "lamp_shop_1",
+            "lamp_shop_2",
+            "lamp_shop_3",
+            "lamp_shop_4"
+          ],
+          "command": "on"
+        },
+        {
+          "targets": [
+            "plug_counter",
+            "lamp_hallway"
+          ],
+          "command": "on"
+        }
+      ]
+    },
+    {
+      "id": "shop_closing_weekday",
+      "name": "Close the shop",
+      "enabled": true,
+      "notes": "",
+      "min_interval_sec": 0,
+      "trigger": {
+        "kind": "time_of_day",
+        "at": "18:15",
+        "days": [
+          "mon",
+          "tue",
+          "wed",
+          "thu",
+          "fri"
+        ]
+      },
+      "conditions": [],
+      "actions": [
+        {
+          "targets": [
+            "lamp_shop_1",
+            "lamp_shop_2",
+            "lamp_shop_3",
+            "lamp_shop_4"
+          ],
+          "command": "off"
+        },
+        {
+          "targets": [
+            "plug_counter",
+            "lamp_hallway"
+          ],
+          "command": "off"
+        },
+        {
+          "targets": [
+            "heater_shop",
+            "heater_bathroom"
+          ],
+          "command": "off"
+        }
+      ]
+    },
+    {
+      "id": "shop_closing_saturday",
+      "name": "Close the shop on Saturday",
+      "enabled": true,
+      "notes": "",
+      "min_interval_sec": 0,
+      "trigger": {
+        "kind": "time_of_day",
+        "at": "14:15",
+        "days": [
+          "sat"
+        ]
+      },
+      "conditions": [],
+      "actions": [
+        {
+          "targets": [
+            "lamp_shop_1",
+            "lamp_shop_2",
+            "lamp_shop_3",
+            "lamp_shop_4"
+          ],
+          "command": "off"
+        },
+        {
+          "targets": [
+            "plug_counter",
+            "lamp_hallway"
+          ],
+          "command": "off"
+        },
+        {
+          "targets": [
+            "heater_shop",
+            "heater_bathroom"
+          ],
+          "command": "off"
+        }
+      ]
+    },
+    {
+      "id": "night_sweep",
+      "name": "Everything off for the night",
+      "enabled": true,
+      "notes": "Catches whatever was left on after closing.",
+      "min_interval_sec": 0,
+      "trigger": {
+        "kind": "time_of_day",
+        "at": "21:00"
+      },
+      "conditions": [],
+      "actions": [
+        {
+          "targets": [
+            "lamp_shop_1",
+            "lamp_shop_2",
+            "lamp_shop_3",
+            "lamp_shop_4",
+            "lamp_storage_1",
+            "lamp_storage_2",
+            "lamp_storage_3",
+            "lamp_storage_4",
+            "lamp_storage_5",
+            "lamp_hallway",
+            "lamp_office"
+          ],
+          "command": "off"
+        },
+        {
+          "targets": [
+            "plug_counter",
+            "plug_computer"
+          ],
+          "command": "off"
+        },
+        {
+          "targets": [
+            "heater_shop",
+            "heater_office",
+            "heater_bathroom"
+          ],
+          "command": "off"
+        }
+      ]
+    },
+    {
+      "id": "shop_heat_morning",
+      "name": "Warm up the shop before opening",
+      "enabled": true,
+      "notes": "",
+      "min_interval_sec": 0,
+      "trigger": {
+        "kind": "time_of_day",
+        "at": "07:00",
+        "days": [
+          "mon",
+          "tue",
+          "wed",
+          "thu",
+          "fri",
+          "sat"
+        ]
+      },
+      "conditions": [
+        {
+          "kind": "device",
+          "device": "shop_floor",
+          "field": "Temperature",
+          "op": "<",
+          "value": 19.5
+        }
+      ],
+      "actions": [
+        {
+          "target": "heater_shop",
+          "command": "on"
+        }
+      ]
+    },
+    {
+      "id": "shop_heat_on",
+      "name": "Shop heater on while open and cold",
+      "enabled": true,
+      "notes": "",
+      "min_interval_sec": 0,
+      "trigger": {
+        "kind": "threshold",
+        "device": "shop_floor",
+        "field": "Temperature",
+        "direction": "below",
+        "value": 19.5,
+        "hysteresis": 0.5
+      },
+      "conditions": [
+        {
+          "kind": "device",
+          "device": "plug_counter",
+          "field": "state",
+          "op": "==",
+          "value": "ON"
+        }
+      ],
+      "actions": [
+        {
+          "target": "heater_shop",
+          "command": "on"
+        }
+      ]
+    },
+    {
+      "id": "shop_heat_off",
+      "name": "Shop heater off when warm",
+      "enabled": true,
+      "notes": "",
+      "min_interval_sec": 0,
+      "trigger": {
+        "kind": "threshold",
+        "device": "shop_floor",
+        "field": "Temperature",
+        "direction": "above",
+        "value": 21.5,
+        "hysteresis": 0.5
+      },
+      "conditions": [],
+      "actions": [
+        {
+          "target": "heater_shop",
+          "command": "off"
+        }
+      ]
+    },
+    {
+      "id": "office_start",
+      "name": "Office computer on in the morning",
+      "enabled": true,
+      "notes": "",
+      "min_interval_sec": 0,
+      "trigger": {
+        "kind": "time_of_day",
+        "at": "07:30",
+        "days": [
+          "mon",
+          "tue",
+          "wed",
+          "thu",
+          "fri",
+          "sat"
+        ]
+      },
+      "conditions": [],
+      "actions": [
+        {
+          "target": "plug_computer",
+          "command": "on"
+        }
+      ]
+    },
+    {
+      "id": "office_heat_morning",
+      "name": "Warm up the office",
+      "enabled": true,
+      "notes": "",
+      "min_interval_sec": 0,
+      "trigger": {
+        "kind": "time_of_day",
+        "at": "07:30",
+        "days": [
+          "mon",
+          "tue",
+          "wed",
+          "thu",
+          "fri",
+          "sat"
+        ]
+      },
+      "conditions": [
+        {
+          "kind": "device",
+          "device": "office",
+          "field": "Temperature",
+          "op": "<",
+          "value": 20
+        }
+      ],
+      "actions": [
+        {
+          "target": "heater_office",
+          "command": "on"
+        }
+      ]
+    },
+    {
+      "id": "office_heat_on",
+      "name": "Office heater on while someone works there",
+      "enabled": true,
+      "notes": "",
+      "min_interval_sec": 0,
+      "trigger": {
+        "kind": "threshold",
+        "device": "office",
+        "field": "Temperature",
+        "direction": "below",
+        "value": 20,
+        "hysteresis": 1
+      },
+      "conditions": [
+        {
+          "kind": "device",
+          "device": "plug_computer",
+          "field": "state",
+          "op": "==",
+          "value": "ON"
+        }
+      ],
+      "actions": [
+        {
+          "target": "heater_office",
+          "command": "on"
+        }
+      ]
+    },
+    {
+      "id": "office_heat_off",
+      "name": "Office heater off when warm",
+      "enabled": true,
+      "notes": "",
+      "min_interval_sec": 0,
+      "trigger": {
+        "kind": "threshold",
+        "device": "office",
+        "field": "Temperature",
+        "direction": "above",
+        "value": 22,
+        "hysteresis": 1
+      },
+      "conditions": [],
+      "actions": [
+        {
+          "target": "heater_office",
+          "command": "off"
+        }
+      ]
+    },
+    {
+      "id": "bathroom_heat_morning",
+      "name": "Warm up the bathroom",
+      "enabled": true,
+      "notes": "A threshold only fires on a crossing; this catches a room that is already cold.",
+      "min_interval_sec": 0,
+      "trigger": {
+        "kind": "time_of_day",
+        "at": "07:15",
+        "days": [
+          "mon",
+          "tue",
+          "wed",
+          "thu",
+          "fri",
+          "sat"
+        ]
+      },
+      "conditions": [
+        {
+          "kind": "device",
+          "device": "bathroom",
+          "field": "Temperature",
+          "op": "<",
+          "value": 18
+        }
+      ],
+      "actions": [
+        {
+          "target": "heater_bathroom",
+          "command": "on"
+        }
+      ]
+    },
+    {
+      "id": "bathroom_heat_on",
+      "name": "Bathroom heater on while the shop is open",
+      "enabled": true,
+      "notes": "",
+      "min_interval_sec": 0,
+      "trigger": {
+        "kind": "threshold",
+        "device": "bathroom",
+        "field": "Temperature",
+        "direction": "below",
+        "value": 18,
+        "hysteresis": 0.5
+      },
+      "conditions": [
+        {
+          "kind": "device",
+          "device": "plug_counter",
+          "field": "state",
+          "op": "==",
+          "value": "ON"
+        }
+      ],
+      "actions": [
+        {
+          "target": "heater_bathroom",
+          "command": "on"
+        }
+      ]
+    },
+    {
+      "id": "bathroom_heat_off",
+      "name": "Bathroom heater off when warm",
+      "enabled": true,
+      "notes": "",
+      "min_interval_sec": 0,
+      "trigger": {
+        "kind": "threshold",
+        "device": "bathroom",
+        "field": "Temperature",
+        "direction": "above",
+        "value": 21,
+        "hysteresis": 0.5
+      },
+      "conditions": [],
+      "actions": [
+        {
+          "target": "heater_bathroom",
+          "command": "off"
+        }
+      ]
+    },
+    {
+      "id": "storage_lights_on",
+      "name": "Storage lights on when someone goes in",
+      "enabled": true,
+      "notes": "",
+      "min_interval_sec": 0,
+      "trigger": {
+        "kind": "state_change",
+        "device": "storage_door",
+        "field": "contact",
+        "to": false
+      },
+      "conditions": [],
+      "actions": [
+        {
+          "targets": [
+            "lamp_storage_1",
+            "lamp_storage_2",
+            "lamp_storage_3",
+            "lamp_storage_4",
+            "lamp_storage_5"
+          ],
+          "command": "on"
+        }
+      ]
+    },
+    {
+      "id": "storage_dry_on",
+      "name": "Dehumidifier on in a damp storage room",
+      "enabled": true,
+      "notes": "",
+      "min_interval_sec": 0,
+      "trigger": {
+        "kind": "threshold",
+        "device": "storage",
+        "field": "Humidity",
+        "direction": "above",
+        "value": 65,
+        "hysteresis": 2
+      },
+      "conditions": [],
+      "actions": [
+        {
+          "target": "plug_dehumidifier",
+          "command": "on"
+        }
+      ]
+    },
+    {
+      "id": "storage_dry_off",
+      "name": "Dehumidifier off when the storage room is dry",
+      "enabled": true,
+      "notes": "",
+      "min_interval_sec": 0,
+      "trigger": {
+        "kind": "threshold",
+        "device": "storage",
+        "field": "Humidity",
+        "direction": "below",
+        "value": 55,
+        "hysteresis": 2
+      },
+      "conditions": [],
+      "actions": [
+        {
+          "target": "plug_dehumidifier",
+          "command": "off"
+        }
+      ]
+    },
+    {
+      "id": "storage_frost_guard",
+      "name": "Frost guard for the storage room",
+      "enabled": true,
+      "notes": "Checks every half hour, day and night.",
+      "min_interval_sec": 0,
+      "trigger": {
+        "kind": "interval",
+        "every_sec": 1800
+      },
+      "conditions": [
+        {
+          "kind": "device",
+          "device": "storage",
+          "field": "Temperature",
+          "op": "<",
+          "value": 8
+        }
+      ],
+      "actions": [
+        {
+          "target": "heater_storage",
+          "command": "on"
+        }
+      ]
+    },
+    {
+      "id": "storage_heat_off",
+      "name": "Storage room heater off",
+      "enabled": true,
+      "notes": "",
+      "min_interval_sec": 0,
+      "trigger": {
+        "kind": "threshold",
+        "device": "storage",
+        "field": "Temperature",
+        "direction": "above",
+        "value": 12,
+        "hysteresis": 0.5
+      },
+      "conditions": [],
+      "actions": [
+        {
+          "target": "heater_storage",
+          "command": "off"
+        }
+      ]
+    },
+    {
+      "id": "hallway_light_back_door",
+      "name": "Hallway light when the back door opens after dark",
+      "enabled": true,
+      "notes": "",
+      "min_interval_sec": 300,
+      "trigger": {
+        "kind": "state_change",
+        "device": "back_door",
+        "field": "contact",
+        "to": false
+      },
+      "conditions": [
+        {
+          "kind": "time_range",
+          "after": "16:30",
+          "before": "07:30"
+        }
+      ],
+      "actions": [
+        {
+          "target": "lamp_hallway",
+          "command": "on"
+        }
+      ]
+    },
+    {
+      "id": "lunch_eco",
+      "name": "Half the shop lights off at lunchtime",
+      "enabled": false,
+      "notes": "Tried in October; customers found the shop too dark.",
+      "min_interval_sec": 0,
+      "trigger": {
+        "kind": "time_of_day",
+        "at": "12:30",
+        "days": [
+          "mon",
+          "tue",
+          "wed",
+          "thu",
+          "fri"
+        ]
+      },
+      "conditions": [],
+      "actions": [
+        {
+          "targets": [
+            "lamp_shop_2",
+            "lamp_shop_4"
+          ],
+          "command": "off"
+        }
+      ]
+    }
+  ]
+}

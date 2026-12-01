@@ -297,12 +297,28 @@ function setSlider(id, value) {
   el.value = Math.max(min, Math.min(max, value));
 }
 
+var API = '../api/';
+
+// In the static demo there is no API behind ../api/: the page embedding this
+// widget answers for it (window.homeview in js/api.js). Live -- under Dash at
+// /assets/, or in the new frontend -- this is plain fetch.
+function apiFetch(path, init) {
+  var bridge = null;
+  try {
+    bridge = window.parent !== window ? window.parent.homeview : null;
+  } catch (e) {
+    bridge = null;
+  }
+  if (bridge && bridge.mode === 'demo') return bridge.fetch(path, init || {});
+  return fetch(API + path, init);
+}
+
 function pullLive() {
   var status = document.getElementById('pullStatus');
   status.textContent = 'Fetching\u2026';
   // Relative, because this page is served one folder below wherever the API
   // is mounted: /assets/ under Dash, /app/widgets/ for the new frontend.
-  fetch('../api/advisor')
+  apiFetch('advisor')
     .then(function (r) {
       if (!r.ok) throw new Error('HTTP ' + r.status);
       return r.json();

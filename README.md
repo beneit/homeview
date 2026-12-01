@@ -53,6 +53,16 @@ with no browser, broker or database.
 The single device inventory. `type` is the transport (`zigbee`, `BLE`, `DHT11`), `role` is the purpose
 (`sensor`, `actuator`, `remote`). See manual/DEVICE_SETUP.md for the full reference and pairing instructions.
 
+## demo/ - the static demo
+A made-up shop with its own devices, floorplan, automations and generated data, published as a static
+copy of the frontend (no server). Build it and try it locally on any machine - only
+`requirements-demo.txt` is needed, not the Pi packages:  
+`pip install -r requirements-demo.txt`  
+`python -m app.demo.export demo --out site`  
+`python -m app.demo.serve site` and open http://localhost:8000  
+The data replays in a four-week loop; switches and automation edits are simulated and kept in the
+visitor's browser ("Reset demo" forgets them). See designs/frontend-port-design.md, "The demo".
+
 ## webservice.py
 Services functionalities such as data visualization and machine learning use cases. Some functions and variables are
 defined in config/dashboard.json. The Actuators tab also lists the automations, with an on/off switch, a "Run now"

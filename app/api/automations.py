@@ -42,7 +42,9 @@ from app.automation.state import (
     KIND_BOOL, KIND_NUMBER, KIND_ONOFF, OK, bool_labels, display_unit,
     selectable_fields,
 )
-from app.util.zigbee import dispatch_specs
+# The Zigbee helpers (and with them paho-mqtt) are imported where they are
+# used, not here, so that the demo export (app/demo/export.py) can import
+# this module's pure functions on a machine without paho-mqtt.
 
 logger = logging.getLogger(__name__)
 
@@ -144,6 +146,7 @@ def run_now(automation, zigbee_client, device_config=None):
         return False, "No Zigbee connection is configured."
     if not zigbee_client.connected:
         return False, "Not connected to Zigbee2MQTT — cannot send commands."
+    from app.util.zigbee import dispatch_specs
     actions = automation.get("actions") or []
     described = schema.describe_actions(actions, device_config)
     try:

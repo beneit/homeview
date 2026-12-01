@@ -1,0 +1,766 @@
+# =============================================================================
+#  The Corner Shop: the demo installation, described in one file
+# =============================================================================
+#
+#  Two scripts read this file:
+#
+#    build_demo.py   the authored demo files: devices.json, dashboard.json,
+#                    automations.json, floorplan.json, demo.json, README.md,
+#                    the trimmed outdoor data, and generate.py
+#    generate.py     (a copy of build_data.py) simulates the shop minute by
+#                    minute and writes the time series, data/raw/<node>.csv.gz
+#
+#      python build_demo.py shop_config.yaml
+#      python build_data.py shop_demo
+#
+#  Edit this file, not the generated JSON. The one hand-made file is the
+#  drawing, <project>/assets/floorplan.svg.
+#
+#  YAML notes
+#  ----------
+#  * The loader is strict on purpose: only true/false are booleans, so
+#    `command: on` and `state: ON` stay strings, and `at: 18:00` stays a time
+#    (plain YAML would turn these into True and the number 1080).
+#  * `&name` marks a block for reuse and `*name` repeats it. Used for the
+#    lamps and the closing actions.
+#  * Node keys (the keys under `devices:`) are referenced everywhere: floorplan
+#    bindings, automations, data file names, model channels. Choose them once
+#    and never rename them after the demo is published. `name:` can change
+#    freely.
+#
+#  Device kinds
+#  ------------
+#    climate   nRF52 BLE sensor: Temperature, Humidity, Battery
+#    contact   Aqara door/window sensor. `inverted: true` for one mounted the
+#              other way round (contact = true means open).
+#    plug      Zigbee smart plug, role actuator. Whatever is plugged in (lamp,
+#              heater, dehumidifier, ...) is described by its `data:` block.
+#    remote    Zigbee scene remote with button `actions`. Supported by
+#              build_demo.py, not simulated (see the example at the end).
+#
+#  Optional on every device:
+#    name:      shown in the app; defaults to "<area name> <kind>"
+#    fields:    subset of the kind's measurements to list (default: all)
+#    extra:     raw keys merged into the devices.json entry (e.g. max_age_sec)
+#    floorplan: where it is drawn (see "Floorplan" below)
+#
+#  `data:` blocks: what the simulation needs to know about a device
+#  -----------------------------------------------------------------
+#    climate   environment: indoor (reports its area's simulated air) or
+#              outdoor (reports the real outdoor data, demo.outdoor)
+#              battery: {start, drain_per_week}       12-bit ADC counts
+#    contact   pattern: customer_door | staff_door | window
+#                customer_door  opened by customers (people.customers)
+#                staff_door     opened by staff on their way (people.*.doors)
+#                window         opened for airing: airing {per_day | per_week,
+#                               minutes: [min, max]}, while staff are in
+#              connects: outside | <area>   the other side of the opening
+#              open_sec: [min, max]         doors: how long one opening lasts
+#              open_m3_h:                   air flow while open (default from
+#                                           physics.open_m3_h)
+#              battery: {start, drain_per_week}       percent
+#    plug      switch: automation (only the automations switch it)
+#                      manual (sessions: {per_day, minutes: [min, max]},
+#                              while staff are in; automations may also)
+#                      always_on
+#              load: {kind: constant, watts}
+#                    {kind: bursts, watts, burst_w, burst_sec}   idle + short
+#                          peaks (the counter: one per customer paying)
+#                    {kind: cycling, watts, on_min, off_min}     compressor
+#                    noise_pct: power noise in percent (default 1.5)
+#              dehumidifier: {max_g_h}   removes water vapour while ON
+#              effects: [...]            for demo.json only: a simplified
+#                          effect for plugs switched in the browser. The
+#                          simulation uses the physics instead.
+#    Every plug's power heats the room it is in.
+#
+#  Floorplan
+#  ---------
+#  Coordinates are centimetres and, with scale 1 and offset 0 below, they are
+#  the drawing's own coordinates: read a position straight out of
+#  floorplan.svg in a text editor. See manual/FLOORPLAN.md for the elements.
+#    climate:  floorplan: {at: [x, y]}                     a badge
+#    contact:  floorplan: {kind: window, at, angle, length}
+#              floorplan: {kind: door, at, angle, length, hinge, swing}
+#              A list of these binds several openings to one sensor (the
+#              double entrance door).
+#    plug:     floorplan: {at: [x, y], icon: lamp}        a clickable switch
+#              icons: plug, lamp, led, tv, fan, heater
+#    Any of them: label: "..." (default: the device's name)
+#  An opening shows its area's `floor:` colour through the cut in the wall,
+#  unless it sets opening_fill itself.
+# =============================================================================
+
+project: shop_demo                 # output folder name
+title: The Corner Shop
+timezone: Europe/Berlin
+
+demo:
+  banner: "Demo: a made-up shop with made-up data"
+  # The replay loop. A local midnight; a Monday reads best. Chosen inside
+  # winter time (CET) so no clock change falls inside the loop.
+  loop_start: 2026-11-02
+  loop_weeks: 4
+  # Model training stretch, directly before the loop. The simulation runs
+  # through both in one go, after a few warm-up days that are not written.
+  training_weeks: 4
+  warmup_days: 3
+  seed: 7                          # same seed, same data, on any machine
+  # Real readings of an outdoor sensor (time,field,value; UTC), from
+  # export_series.py. build_demo.py keeps only the simulated span and writes
+  # it to <project>/data/outdoor.csv.gz, which is what generate.py reads.
+  outdoor: data/nRF52_4.csv.gz
+  # Sensors that go silent for a while, to show gaps in the coverage strip
+  # of the models tab. Inside the training stretch only; local time.
+  outages:
+    - {node: storage,        at: "2026-10-09 10:20", minutes: 190}   # battery swap
+    - {node: office,         at: "2026-10-20 03:05", minutes: 75}
+    - {node: back_door,      at: "2026-10-23 14:10", minutes: 300}
+    - {node: shop_floor,     at: "2026-10-28 22:40", minutes: 45}
+  # from_devices: collect the `effects` of every plug (below)
+  # none:         no effects in demo.json
+  # or a list in demo.json's own format
+  effects: from_devices
+
+# What drives the shop's rhythm.
+schedule:
+  opening_hours:
+    mon: "08:00-18:00"
+    tue: "08:00-18:00"
+    wed: "08:00-18:00"
+    thu: "08:00-18:00"
+    fri: "08:00-18:00"
+    sat: "08:00-14:00"
+    sun: closed
+  staff_hours:
+    mon: "07:00-18:45"
+    tue: "07:00-18:45"
+    wed: "07:00-18:45"
+    thu: "07:00-18:45"
+    fri: "07:00-18:45"
+    sat: "07:00-14:45"
+    sun: closed
+  closed_dates: []                 # e.g. [2026-11-18]; looks like a Sunday
+
+# -----------------------------------------------------------------------------
+#  Physics: each area with a `physics:` block is a room
+# -----------------------------------------------------------------------------
+#  A room stores heat in its air (and furniture: fast) and in the building
+#  around it (slow). Heat flows through walls (ua_w_k, W per kelvin of
+#  difference) and with air (air_m3_h, which also carries water vapour).
+#  Open doors and windows add a large air flow for as long as they are open.
+#  Water vapour is tracked as g/m^3; the sensors' relative humidity follows
+#  from it and the temperature.
+physics:
+  height_m: 3
+  air_kj_k_m3: 12                  # air, furniture, stock: what warms quickly
+  mass_kj_k_m2: 150                # building mass, per m^2 of floor
+  mass_w_k_m2: 8                   # how fast air and mass exchange heat
+  moisture_buffer: 6               # walls and stock soak up water vapour:
+                                   # the room behaves as if 6x its volume
+  start: {temp_c: 17, humidity_pct: 60}   # every room, at the start of warm-up
+  substep_sec: 15
+  person: {heat_w: 90, moisture_g_h: 50}
+  open_m3_h: {door_outside: 1500, door: 700, window: 300}
+  links:
+    # to the outside: walls, windows, roof share; leaks with everything shut
+    - {between: [shop_floor, outside], ua_w_k: 45, air_m3_h: 35}
+    - {between: [storage, outside],    ua_w_k: 60, air_m3_h: 40}   # three outer walls
+    - {between: [hallway, outside],    ua_w_k: 14, air_m3_h: 15}
+    - {between: [office, outside],     ua_w_k: 12, air_m3_h: 8}
+    - {between: [bathroom, outside],   ua_w_k: 14, air_m3_h: 12}
+    # between rooms: inner walls; air through gaps under closed doors
+    - {between: [shop_floor, storage], ua_w_k: 20, air_m3_h: 120}   # + the ducts
+    - {between: [shop_floor, hallway], ua_w_k: 6,  air_m3_h: 15}
+    - {between: [shop_floor, office],  ua_w_k: 17}
+    - {between: [storage, hallway],    ua_w_k: 6,  air_m3_h: 10}
+    - {between: [hallway, office],     ua_w_k: 13, air_m3_h: 10}
+    - {between: [hallway, bathroom],   ua_w_k: 9,  air_m3_h: 10}
+    - {between: [office, bathroom],    ua_w_k: 17}
+
+# -----------------------------------------------------------------------------
+#  People: planned from the schedule and the seed
+# -----------------------------------------------------------------------------
+people:
+  staff: 2
+  base: shop_floor                 # where staff are when not on a trip
+  staff_doors: [back_door, shop_hallway_door]   # in at the start, out at the end
+  customers:
+    door: front_door
+    peak_per_hour: 16              # arrivals at the busiest hour
+    saturday: 1.4                  # Saturdays are busier
+    profile: {8: 0.35, 9: 0.5, 10: 0.6, 11: 0.75, 12: 1.0,
+              13: 0.9, 14: 0.6, 15: 0.6, 16: 0.8, 17: 0.95}
+    dwell_min: [2, 12]
+    checkout: plug_counter         # bursts when a customer pays
+    wet_day_moisture_g: 15         # wet coats: extra water per customer
+    wet_day_above_pct: 85          # ... when the outdoor humidity is above this
+  trips:                           # staff leaving the shop floor and coming back
+    - {to: storage,  per_hour: 1.5, stay_min: [2, 10], doors: [shop_hallway_door, storage_door]}
+    - {to: office,   per_hour: 0.6, stay_min: [10, 40], doors: [shop_hallway_door, office_door]}
+    - {to: bathroom, per_hour: 0.4, stay_min: [3, 8],  doors: [shop_hallway_door, bathroom_door],
+       moisture_g: 40}
+    - {to: hallway,  per_day: 4,    stay_min: [1, 5],  doors: [shop_hallway_door, back_door]}   # deliveries, bins
+  evening_visits:                  # someone comes back after closing
+    per_week: 2
+    between: "18:50-20:40"
+    stay_min: [5, 20]
+    to: hallway
+    doors: [back_door]
+
+# -----------------------------------------------------------------------------
+#  Floorplan frame (see manual/FLOORPLAN.md, "Fit the drawing")
+# -----------------------------------------------------------------------------
+floorplan:
+  backdrop: {src: floorplan.svg, scale: 1, offset: [0, 0]}
+  viewbox: [25, 25, 1265, 916]     # the building (50..1265, 50..916) + 25 cm
+  defaults:
+    wall: 15                       # stroke-width of the walls in the drawing
+    wall_stroke: "#333333"         # their colour
+    stale_after_sec: 600           # matches the 60 s sensors (10 x interval)
+  color_scale: from_dashboard      # the overview's temperature colours
+  elements: []                     # extra raw elements (labels, unsensored doors)
+
+# -----------------------------------------------------------------------------
+#  Areas and their devices
+# -----------------------------------------------------------------------------
+#  `kind:` of an area is shop for now; industrial is reserved for the factory
+#  floor planned for a later version. `floor:` is the floor colour as it
+#  appears in the drawing (fill blended at its opacity over white).
+#  physics: floor_m2 (from the drawing), and optionally height_m,
+#  moisture_g_h (a steady source, e.g. damp walls), or any of the physics
+#  defaults above for this room alone.
+areas:
+
+  outside:
+    name: Outside
+    kind: shop
+    devices:
+      outside:
+        kind: climate
+        name: Outside
+        floorplan: {at: [1075, 230]}   # in the yard beside the storage room
+        data:
+          environment: outdoor
+          battery: {start: 2960, drain_per_week: 6}
+
+  shop_floor:
+    name: Shop floor
+    kind: shop
+    floor: "#e5f1ff"
+    physics: {floor_m2: 35}
+    devices:
+      shop_floor:
+        kind: climate
+        name: Shop floor
+        floorplan: {at: [328, 617]}
+        data:
+          environment: indoor
+          battery: {start: 2930, drain_per_week: 6}
+      front_door:
+        kind: contact
+        name: Entrance
+        floorplan:                 # double door: two leaves, one sensor
+          - {kind: door, at: [247.1, 907.5], angle: 0, length: 75, hinge: left,  swing: out}
+          - {kind: door, at: [322.1, 907.5], angle: 0, length: 75, hinge: right, swing: out}
+        data:
+          pattern: customer_door
+          connects: outside
+          open_sec: [3, 10]
+          open_m3_h: 1200          # seconds-long openings never reach full flow
+          battery: {start: 92, drain_per_week: 0.3}
+      shop_window_left:
+        kind: contact
+        name: Shop window left of the entrance
+        floorplan: {kind: window, at: [136.1, 907.5], angle: 0, length: 120}
+        data:
+          pattern: window
+          connects: outside
+          airing: {per_day: 0.7, minutes: [10, 30]}
+          battery: {start: 88, drain_per_week: 0.1}
+      shop_window_right:
+        kind: contact
+        name: Shop window right of the entrance
+        floorplan: {kind: window, at: [484.2, 907.5], angle: 0, length: 220}
+        data:
+          pattern: window          # the big display window, rarely opened
+          connects: outside
+          airing: {per_week: 1, minutes: [10, 40]}
+          battery: {start: 81, drain_per_week: 0.1}
+      shop_window_side:
+        kind: contact
+        name: Shop side window
+        floorplan: {kind: window, at: [57.5, 543.7], angle: 90, length: 220}
+        data:
+          pattern: window
+          connects: outside
+          airing: {per_day: 1, minutes: [5, 20]}
+          battery: {start: 77, drain_per_week: 0.1}
+      shop_hallway_door:
+        kind: contact
+        name: Shop to hallway door
+        floorplan: {kind: door, at: [757.5, 469.9], angle: 90, length: 90, hinge: left, swing: in}
+        data:
+          pattern: staff_door
+          connects: hallway
+          open_sec: [3, 8]
+          battery: {start: 90, drain_per_week: 0.3}
+      lamp_shop_1:
+        kind: plug
+        name: Shop lamp 1
+        floorplan: {at: [290, 520], icon: lamp, label: Lamp 1}
+        data: &shop_lamp
+          switch: automation
+          load: {kind: constant, watts: 36}
+      lamp_shop_2:
+        kind: plug
+        name: Shop lamp 2
+        floorplan: {at: [540, 520], icon: lamp, label: Lamp 2}
+        data: *shop_lamp
+      lamp_shop_3:
+        kind: plug
+        name: Shop lamp 3
+        floorplan: {at: [290, 790], icon: lamp, label: Lamp 3}
+        data: *shop_lamp
+      lamp_shop_4:
+        kind: plug
+        name: Shop lamp 4
+        floorplan: {at: [540, 790], icon: lamp, label: Lamp 4}
+        data: *shop_lamp
+      plug_counter:
+        kind: plug
+        name: Counter equipment
+        floorplan: {at: [636, 600], icon: plug, label: Counter}
+        data:
+          switch: automation
+          load: {kind: bursts, watts: 45, burst_w: 110, burst_sec: 8, noise_pct: 4}
+      heater_shop:
+        kind: plug
+        name: Shop heater
+        floorplan: {at: [680, 700], icon: heater, label: Heater}
+        data:
+          switch: automation
+          load: {kind: constant, watts: 3000}
+          effects:
+            - {node: shop_floor, field: Temperature, rate_per_h: 2, toward: 24}
+
+  storage:
+    name: Storage room
+    kind: shop
+    floor: "#fef5d0"
+    physics: {floor_m2: 28.9, moisture_g_h: 25}   # damp old walls
+    devices:
+      storage:
+        kind: climate
+        name: Storage room
+        floorplan: {at: [449, 236]}
+        data:
+          environment: indoor
+          battery: {start: 2940, drain_per_week: 7}
+      storage_door:
+        kind: contact
+        name: Storage room door
+        floorplan: {kind: door, at: [821.0, 407.5], angle: 0, length: 90, hinge: right, swing: out}
+        data:
+          pattern: staff_door
+          connects: hallway
+          open_sec: [4, 12]
+          battery: {start: 71, drain_per_week: 0.3}
+      storage_window:
+        kind: contact
+        name: Storage room window
+        inverted: true             # mounted the other way round: true = open
+        floorplan: {kind: window, at: [57.5, 233.7], angle: 90, length: 120}
+        data:
+          pattern: window
+          connects: outside
+          airing: {per_week: 1, minutes: [15, 60]}
+          battery: {start: 64, drain_per_week: 0.1}
+      lamp_storage_1:
+        kind: plug
+        name: Storage lamp 1
+        floorplan: {at: [220, 132], icon: lamp, label: Lamp 1}
+        data: &storage_lamp
+          switch: automation
+          load: {kind: constant, watts: 24}
+      lamp_storage_2:
+        kind: plug
+        name: Storage lamp 2
+        floorplan: {at: [345, 132], icon: lamp, label: Lamp 2}
+        data: *storage_lamp
+      lamp_storage_3:
+        kind: plug
+        name: Storage lamp 3
+        floorplan: {at: [470, 132], icon: lamp, label: Lamp 3}
+        data: *storage_lamp
+      lamp_storage_4:
+        kind: plug
+        name: Storage lamp 4
+        floorplan: {at: [595, 132], icon: lamp, label: Lamp 4}
+        data: *storage_lamp
+      lamp_storage_5:
+        kind: plug
+        name: Storage lamp 5
+        floorplan: {at: [720, 132], icon: lamp, label: Lamp 5}
+        data: *storage_lamp
+      plug_dehumidifier:
+        kind: plug
+        name: Dehumidifier
+        floorplan: {at: [730, 345], icon: fan}
+        data:
+          switch: automation
+          load: {kind: constant, watts: 240}
+          dehumidifier: {max_g_h: 300}
+          effects:
+            - {node: storage, field: Humidity, rate_per_h: -4, toward: 45}
+      heater_storage:
+        kind: plug
+        name: Storage room heater
+        floorplan: {at: [100, 232], icon: heater, label: Heater}
+        data:
+          switch: automation
+          load: {kind: constant, watts: 1000}
+          effects:
+            - {node: storage, field: Temperature, rate_per_h: 1, toward: 16}
+
+  hallway:
+    name: Hallway
+    kind: shop
+    floor: "#e4fcec"
+    physics: {floor_m2: 6.25}
+    devices:
+      hallway:
+        kind: climate
+        name: Hallway
+        floorplan: {at: [995, 466]}
+        data:
+          environment: indoor
+          battery: {start: 2910, drain_per_week: 6}
+      back_door:
+        kind: contact
+        name: Back door
+        floorplan: {kind: door, at: [1257.5, 472.1], angle: 90, length: 90, hinge: right, swing: in}
+        data:
+          pattern: staff_door
+          connects: outside
+          open_sec: [6, 60]        # deliveries keep it open longer
+          battery: {start: 95, drain_per_week: 0.3}
+      lamp_hallway:
+        kind: plug
+        name: Hallway lamp
+        floorplan: {at: [1095, 466], icon: lamp, label: Lamp}
+        data:
+          switch: automation
+          load: {kind: constant, watts: 9}
+
+  office:
+    name: Office
+    kind: shop
+    floor: "#ffeaea"
+    physics: {floor_m2: 11.3}
+    devices:
+      office:
+        kind: climate
+        name: Office
+        floorplan: {at: [907, 716]}
+        data:
+          environment: indoor
+          battery: {start: 2900, drain_per_week: 6}
+      office_door:
+        kind: contact
+        name: Office door
+        floorplan: {kind: door, at: [1000.4, 532.5], angle: 0, length: 90, hinge: right, swing: in}
+        data:
+          pattern: staff_door
+          connects: hallway
+          open_sec: [3, 8]
+          battery: {start: 86, drain_per_week: 0.3}
+      office_window:
+        kind: contact
+        name: Office window
+        floorplan: {kind: window, at: [851.5, 908.3], angle: 0, length: 120}
+        data:
+          pattern: window
+          connects: outside
+          airing: {per_day: 2, minutes: [5, 15]}
+          battery: {start: 83, drain_per_week: 0.2}
+      lamp_office:
+        kind: plug
+        name: Office lamp
+        floorplan: {at: [1005, 716], icon: lamp, label: Lamp}
+        data:
+          switch: manual
+          sessions: {per_day: 3, minutes: [20, 90]}
+          load: {kind: constant, watts: 7}
+      plug_computer:
+        kind: plug
+        name: Office computer
+        floorplan: {at: [832, 852], icon: plug, label: Computer}
+        data:
+          switch: automation
+          load: {kind: constant, watts: 65, noise_pct: 25}
+      heater_office:
+        kind: plug
+        name: Office heater
+        floorplan: {at: [795, 716], icon: heater, label: Heater}
+        data:
+          switch: automation
+          load: {kind: constant, watts: 1000}
+          effects:
+            - {node: office, field: Temperature, rate_per_h: 2.5, toward: 24}
+
+  bathroom:
+    name: Bathroom
+    kind: shop
+    floor: "#f1efff"
+    physics: {floor_m2: 7.5}
+    devices:
+      bathroom:
+        kind: climate
+        name: Bathroom
+        floorplan: {at: [1140, 716]}
+        data:
+          environment: indoor
+          battery: {start: 2890, drain_per_week: 6}
+      bathroom_door:
+        kind: contact
+        name: Bathroom door
+        floorplan: {kind: door, at: [1116.0, 532.5], angle: 0, length: 90, hinge: left, swing: in}
+        data:
+          pattern: staff_door
+          connects: hallway
+          open_sec: [3, 8]
+          battery: {start: 79, drain_per_week: 0.3}
+      bathroom_window:
+        kind: contact
+        name: Bathroom window
+        floorplan: {kind: window, at: [1158.8, 908.3], angle: 0, length: 120}
+        data:
+          pattern: window
+          connects: outside
+          airing: {per_day: 1, minutes: [30, 120]}   # left tilted for a while
+          battery: {start: 90, drain_per_week: 0.1}
+      heater_bathroom:
+        kind: plug
+        name: Bathroom heater
+        floorplan: {at: [1110, 820], icon: heater, label: Heater}
+        data:
+          switch: automation
+          load: {kind: constant, watts: 800}
+          effects:
+            - {node: bathroom, field: Temperature, rate_per_h: 2, toward: 23}
+
+# -----------------------------------------------------------------------------
+#  Dashboard. Everything here is optional; build_demo.py fills in defaults.
+# -----------------------------------------------------------------------------
+dashboard:
+  sections: [floorplan, plots]
+  overview:
+    sensor_order: auto             # outdoor sensors first, then file order
+    fields: [Temperature, Humidity]
+  plots:
+    default_range: "-24h"
+    panels:
+      - {field: Temperature,      title: Temperature,       unit: "°C"}
+      - {field: Humidity,         title: Humidity,          unit: "%"}
+      - {field: AbsoluteHumidity, title: Absolute humidity, unit: "g/m³"}
+      - {field: power,            title: Power,             unit: "W", selectable: true}
+    available_fields: [Temperature, Humidity, AbsoluteHumidity, DewPoint,
+                       Battery, power, state_on]
+
+# -----------------------------------------------------------------------------
+#  Automations, in the live format (manual/AUTOMATIONS.md). The key is the
+#  automation's id. Defaults: enabled true, notes "", min_interval_sec 0,
+#  conditions [].
+#
+#  The simulation runs them with the real engine, so everything with
+#  `switch: automation` above is switched only from here.
+#
+#  "The shop is open" is read from the counter plug: it is on exactly while
+#  the shop is, so the heating conditions need no clock.
+# -----------------------------------------------------------------------------
+automations:
+
+  # ---- opening and closing ----
+  shop_opening:
+    name: Open the shop
+    trigger: {kind: time_of_day, at: "07:45", days: [mon, tue, wed, thu, fri, sat]}
+    actions:
+      - {targets: [lamp_shop_1, lamp_shop_2, lamp_shop_3, lamp_shop_4], command: on}
+      - {targets: [plug_counter, lamp_hallway], command: on}
+
+  shop_closing_weekday:
+    name: Close the shop
+    trigger: {kind: time_of_day, at: "18:15", days: [mon, tue, wed, thu, fri]}
+    actions: &closing
+      - {targets: [lamp_shop_1, lamp_shop_2, lamp_shop_3, lamp_shop_4], command: off}
+      - {targets: [plug_counter, lamp_hallway], command: off}
+      - {targets: [heater_shop, heater_bathroom], command: off}
+
+  shop_closing_saturday:
+    name: Close the shop on Saturday
+    trigger: {kind: time_of_day, at: "14:15", days: [sat]}
+    actions: *closing
+
+  night_sweep:
+    name: Everything off for the night
+    notes: Catches whatever was left on after closing.
+    trigger: {kind: time_of_day, at: "21:00"}
+    actions:
+      - {targets: [lamp_shop_1, lamp_shop_2, lamp_shop_3, lamp_shop_4,
+                   lamp_storage_1, lamp_storage_2, lamp_storage_3,
+                   lamp_storage_4, lamp_storage_5, lamp_hallway, lamp_office],
+         command: off}
+      - {targets: [plug_counter, plug_computer], command: off}
+      - {targets: [heater_shop, heater_office, heater_bathroom], command: off}
+
+  # ---- shop floor heating ----
+  shop_heat_morning:
+    name: Warm up the shop before opening
+    trigger: {kind: time_of_day, at: "07:00", days: [mon, tue, wed, thu, fri, sat]}
+    conditions:
+      - {kind: device, device: shop_floor, field: Temperature, op: "<", value: 19.5}
+    actions:
+      - {target: heater_shop, command: on}
+
+  shop_heat_on:
+    name: Shop heater on while open and cold
+    trigger: {kind: threshold, device: shop_floor, field: Temperature,
+              direction: below, value: 19.5, hysteresis: 0.5}
+    conditions:
+      - {kind: device, device: plug_counter, field: state, op: "==", value: ON}
+    actions:
+      - {target: heater_shop, command: on}
+
+  shop_heat_off:
+    name: Shop heater off when warm
+    trigger: {kind: threshold, device: shop_floor, field: Temperature,
+              direction: above, value: 21.5, hysteresis: 0.5}
+    actions:
+      - {target: heater_shop, command: off}
+
+  # ---- office ----
+  office_start:
+    name: Office computer on in the morning
+    trigger: {kind: time_of_day, at: "07:30", days: [mon, tue, wed, thu, fri, sat]}
+    actions:
+      - {target: plug_computer, command: on}
+
+  office_heat_morning:
+    name: Warm up the office
+    trigger: {kind: time_of_day, at: "07:30", days: [mon, tue, wed, thu, fri, sat]}
+    conditions:
+      - {kind: device, device: office, field: Temperature, op: "<", value: 20}
+    actions:
+      - {target: heater_office, command: on}
+
+  office_heat_on:
+    name: Office heater on while someone works there
+    trigger: {kind: threshold, device: office, field: Temperature,
+              direction: below, value: 20, hysteresis: 1}
+    conditions:
+      - {kind: device, device: plug_computer, field: state, op: "==", value: ON}
+    actions:
+      - {target: heater_office, command: on}
+
+  office_heat_off:
+    name: Office heater off when warm
+    trigger: {kind: threshold, device: office, field: Temperature,
+              direction: above, value: 22, hysteresis: 1}
+    actions:
+      - {target: heater_office, command: off}
+
+  # ---- bathroom ----
+  bathroom_heat_morning:
+    name: Warm up the bathroom
+    notes: A threshold only fires on a crossing; this catches a room that is already cold.
+    trigger: {kind: time_of_day, at: "07:15", days: [mon, tue, wed, thu, fri, sat]}
+    conditions:
+      - {kind: device, device: bathroom, field: Temperature, op: "<", value: 18}
+    actions:
+      - {target: heater_bathroom, command: on}
+
+  bathroom_heat_on:
+    name: Bathroom heater on while the shop is open
+    trigger: {kind: threshold, device: bathroom, field: Temperature,
+              direction: below, value: 18, hysteresis: 0.5}
+    conditions:
+      - {kind: device, device: plug_counter, field: state, op: "==", value: ON}
+    actions:
+      - {target: heater_bathroom, command: on}
+
+  bathroom_heat_off:
+    name: Bathroom heater off when warm
+    trigger: {kind: threshold, device: bathroom, field: Temperature,
+              direction: above, value: 21, hysteresis: 0.5}
+    actions:
+      - {target: heater_bathroom, command: off}
+
+  # ---- storage room ----
+  storage_lights_on:
+    name: Storage lights on when someone goes in
+    trigger: {kind: state_change, device: storage_door, field: contact, to: false}
+    actions:
+      - {targets: [lamp_storage_1, lamp_storage_2, lamp_storage_3,
+                   lamp_storage_4, lamp_storage_5], command: on}
+
+  storage_dry_on:
+    name: Dehumidifier on in a damp storage room
+    trigger: {kind: threshold, device: storage, field: Humidity,
+              direction: above, value: 65, hysteresis: 2}
+    actions:
+      - {target: plug_dehumidifier, command: on}
+
+  storage_dry_off:
+    name: Dehumidifier off when the storage room is dry
+    trigger: {kind: threshold, device: storage, field: Humidity,
+              direction: below, value: 55, hysteresis: 2}
+    actions:
+      - {target: plug_dehumidifier, command: off}
+
+  storage_frost_guard:
+    name: Frost guard for the storage room
+    notes: Checks every half hour, day and night.
+    trigger: {kind: interval, every_sec: 1800}
+    conditions:
+      - {kind: device, device: storage, field: Temperature, op: "<", value: 8}
+    actions:
+      - {target: heater_storage, command: on}
+
+  storage_heat_off:
+    name: Storage room heater off
+    trigger: {kind: threshold, device: storage, field: Temperature,
+              direction: above, value: 12, hysteresis: 0.5}
+    actions:
+      - {target: heater_storage, command: off}
+
+  # ---- hallway ----
+  hallway_light_back_door:
+    name: Hallway light when the back door opens after dark
+    min_interval_sec: 300
+    trigger: {kind: state_change, device: back_door, field: contact, to: false}
+    conditions:
+      - {kind: time_range, after: "16:30", before: "07:30"}
+    actions:
+      - {target: lamp_hallway, command: on}
+
+  # ---- switched off, to show what that looks like ----
+  lunch_eco:
+    name: Half the shop lights off at lunchtime
+    enabled: false
+    notes: Tried in October; customers found the shop too dark.
+    trigger: {kind: time_of_day, at: "12:30", days: [mon, tue, wed, thu, fri]}
+    actions:
+      - {targets: [lamp_shop_2, lamp_shop_4], command: off}
+
+# -----------------------------------------------------------------------------
+#  A remote, for reference (not part of this demo). Put it under an area's
+#  `devices:` to use it.
+#
+#      remote_counter:
+#        kind: remote
+#        name: Counter remote
+#        actions:
+#          1_single: [{target: lamp_shop_1, command: toggle}]
+#          4_hold:   [{targets: [lamp_shop_1, lamp_shop_2], command: off}]
+# -----------------------------------------------------------------------------

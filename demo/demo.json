@@ -1,0 +1,59 @@
+{
+  "banner": "Demo: a made-up shop with made-up data",
+  "loop": {
+    "start": "2026-11-02T00:00:00+01:00",
+    "weeks": 4
+  },
+  "effects": [
+    {
+      "while": {
+        "node": "heater_shop",
+        "state": "ON"
+      },
+      "node": "shop_floor",
+      "field": "Temperature",
+      "rate_per_h": 2,
+      "toward": 24
+    },
+    {
+      "while": {
+        "node": "plug_dehumidifier",
+        "state": "ON"
+      },
+      "node": "storage",
+      "field": "Humidity",
+      "rate_per_h": -4,
+      "toward": 45
+    },
+    {
+      "while": {
+        "node": "heater_storage",
+        "state": "ON"
+      },
+      "node": "storage",
+      "field": "Temperature",
+      "rate_per_h": 1,
+      "toward": 16
+    },
+    {
+      "while": {
+        "node": "heater_office",
+        "state": "ON"
+      },
+      "node": "office",
+      "field": "Temperature",
+      "rate_per_h": 2.5,
+      "toward": 24
+    },
+    {
+      "while": {
+        "node": "heater_bathroom",
+        "state": "ON"
+      },
+      "node": "bathroom",
+      "field": "Temperature",
+      "rate_per_h": 2,
+      "toward": 23
+    }
+  ]
+}

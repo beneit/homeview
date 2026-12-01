@@ -1,0 +1,560 @@
+{
+  "outside": {
+    "name": "Outside",
+    "role": "sensor",
+    "type": "BLE",
+    "id": 101,
+    "read_interval_sec": 60,
+    "measurements": {
+      "Temperature": "C",
+      "Humidity": "%",
+      "Battery": "12BitADC"
+    }
+  },
+  "shop_floor": {
+    "name": "Shop floor",
+    "role": "sensor",
+    "type": "BLE",
+    "id": 102,
+    "read_interval_sec": 60,
+    "measurements": {
+      "Temperature": "C",
+      "Humidity": "%",
+      "Battery": "12BitADC"
+    }
+  },
+  "front_door": {
+    "name": "Entrance",
+    "role": "sensor",
+    "type": "zigbee",
+    "device_class": "contact",
+    "id": "0xa951bde94b41ebb7",
+    "measurements": {
+      "contact": "bool",
+      "battery": "%",
+      "linkquality": "lqi",
+      "device_temperature": "C",
+      "voltage": "mV",
+      "power_outage_count": "count",
+      "trigger_count": "count"
+    }
+  },
+  "shop_window_left": {
+    "name": "Shop window left of the entrance",
+    "role": "sensor",
+    "type": "zigbee",
+    "device_class": "contact",
+    "id": "0xba8a9289d24ea3b9",
+    "measurements": {
+      "contact": "bool",
+      "battery": "%",
+      "linkquality": "lqi",
+      "device_temperature": "C",
+      "voltage": "mV",
+      "power_outage_count": "count",
+      "trigger_count": "count"
+    }
+  },
+  "shop_window_right": {
+    "name": "Shop window right of the entrance",
+    "role": "sensor",
+    "type": "zigbee",
+    "device_class": "contact",
+    "id": "0x942fc23dfa6026a6",
+    "measurements": {
+      "contact": "bool",
+      "battery": "%",
+      "linkquality": "lqi",
+      "device_temperature": "C",
+      "voltage": "mV",
+      "power_outage_count": "count",
+      "trigger_count": "count"
+    }
+  },
+  "shop_window_side": {
+    "name": "Shop side window",
+    "role": "sensor",
+    "type": "zigbee",
+    "device_class": "contact",
+    "id": "0x49b78ee3d02b4f57",
+    "measurements": {
+      "contact": "bool",
+      "battery": "%",
+      "linkquality": "lqi",
+      "device_temperature": "C",
+      "voltage": "mV",
+      "power_outage_count": "count",
+      "trigger_count": "count"
+    }
+  },
+  "shop_hallway_door": {
+    "name": "Shop to hallway door",
+    "role": "sensor",
+    "type": "zigbee",
+    "device_class": "contact",
+    "id": "0x7ccc62cbd99966e9",
+    "measurements": {
+      "contact": "bool",
+      "battery": "%",
+      "linkquality": "lqi",
+      "device_temperature": "C",
+      "voltage": "mV",
+      "power_outage_count": "count",
+      "trigger_count": "count"
+    }
+  },
+  "lamp_shop_1": {
+    "name": "Shop lamp 1",
+    "role": "actuator",
+    "type": "zigbee",
+    "device_class": "plug",
+    "id": "0xbe61d81ffaca26c1",
+    "enabled": true,
+    "measurements": {
+      "state": "onoff",
+      "power": "W",
+      "current": "A",
+      "voltage": "V",
+      "energy": "kWh",
+      "linkquality": "lqi"
+    }
+  },
+  "lamp_shop_2": {
+    "name": "Shop lamp 2",
+    "role": "actuator",
+    "type": "zigbee",
+    "device_class": "plug",
+    "id": "0xd635de5b201b7a25",
+    "enabled": true,
+    "measurements": {
+      "state": "onoff",
+      "power": "W",
+      "current": "A",
+      "voltage": "V",
+      "energy": "kWh",
+      "linkquality": "lqi"
+    }
+  },
+  "lamp_shop_3": {
+    "name": "Shop lamp 3",
+    "role": "actuator",
+    "type": "zigbee",
+    "device_class": "plug",
+    "id": "0x126a1ebbdf6439e4",
+    "enabled": true,
+    "measurements": {
+      "state": "onoff",
+      "power": "W",
+      "current": "A",
+      "voltage": "V",
+      "energy": "kWh",
+      "linkquality": "lqi"
+    }
+  },
+  "lamp_shop_4": {
+    "name": "Shop lamp 4",
+    "role": "actuator",
+    "type": "zigbee",
+    "device_class": "plug",
+    "id": "0x47fcad580aae5b55",
+    "enabled": true,
+    "measurements": {
+      "state": "onoff",
+      "power": "W",
+      "current": "A",
+      "voltage": "V",
+      "energy": "kWh",
+      "linkquality": "lqi"
+    }
+  },
+  "plug_counter": {
+    "name": "Counter equipment",
+    "role": "actuator",
+    "type": "zigbee",
+    "device_class": "plug",
+    "id": "0xcb9f778b5c40cd76",
+    "enabled": true,
+    "measurements": {
+      "state": "onoff",
+      "power": "W",
+      "current": "A",
+      "voltage": "V",
+      "energy": "kWh",
+      "linkquality": "lqi"
+    }
+  },
+  "heater_shop": {
+    "name": "Shop heater",
+    "role": "actuator",
+    "type": "zigbee",
+    "device_class": "plug",
+    "id": "0xa2772bec6c971462",
+    "enabled": true,
+    "measurements": {
+      "state": "onoff",
+      "power": "W",
+      "current": "A",
+      "voltage": "V",
+      "energy": "kWh",
+      "linkquality": "lqi"
+    }
+  },
+  "storage": {
+    "name": "Storage room",
+    "role": "sensor",
+    "type": "BLE",
+    "id": 103,
+    "read_interval_sec": 60,
+    "measurements": {
+      "Temperature": "C",
+      "Humidity": "%",
+      "Battery": "12BitADC"
+    }
+  },
+  "storage_door": {
+    "name": "Storage room door",
+    "role": "sensor",
+    "type": "zigbee",
+    "device_class": "contact",
+    "id": "0x62a82d6a8ac46d92",
+    "measurements": {
+      "contact": "bool",
+      "battery": "%",
+      "linkquality": "lqi",
+      "device_temperature": "C",
+      "voltage": "mV",
+      "power_outage_count": "count",
+      "trigger_count": "count"
+    }
+  },
+  "storage_window": {
+    "name": "Storage room window",
+    "role": "sensor",
+    "type": "zigbee",
+    "device_class": "contact",
+    "id": "0xa735d1d7d32979c7",
+    "measurements": {
+      "contact": "bool",
+      "battery": "%",
+      "linkquality": "lqi",
+      "device_temperature": "C",
+      "voltage": "mV",
+      "power_outage_count": "count",
+      "trigger_count": "count"
+    },
+    "value_labels": {
+      "contact": {
+        "true": "open",
+        "false": "closed"
+      }
+    }
+  },
+  "lamp_storage_1": {
+    "name": "Storage lamp 1",
+    "role": "actuator",
+    "type": "zigbee",
+    "device_class": "plug",
+    "id": "0x73607a04782fb9a3",
+    "enabled": true,
+    "measurements": {
+      "state": "onoff",
+      "power": "W",
+      "current": "A",
+      "voltage": "V",
+      "energy": "kWh",
+      "linkquality": "lqi"
+    }
+  },
+  "lamp_storage_2": {
+    "name": "Storage lamp 2",
+    "role": "actuator",
+    "type": "zigbee",
+    "device_class": "plug",
+    "id": "0x30177978179d99e0",
+    "enabled": true,
+    "measurements": {
+      "state": "onoff",
+      "power": "W",
+      "current": "A",
+      "voltage": "V",
+      "energy": "kWh",
+      "linkquality": "lqi"
+    }
+  },
+  "lamp_storage_3": {
+    "name": "Storage lamp 3",
+    "role": "actuator",
+    "type": "zigbee",
+    "device_class": "plug",
+    "id": "0xa51dc88efc28a699",
+    "enabled": true,
+    "measurements": {
+      "state": "onoff",
+      "power": "W",
+      "current": "A",
+      "voltage": "V",
+      "energy": "kWh",
+      "linkquality": "lqi"
+    }
+  },
+  "lamp_storage_4": {
+    "name": "Storage lamp 4",
+    "role": "actuator",
+    "type": "zigbee",
+    "device_class": "plug",
+    "id": "0x498422360b32bc78",
+    "enabled": true,
+    "measurements": {
+      "state": "onoff",
+      "power": "W",
+      "current": "A",
+      "voltage": "V",
+      "energy": "kWh",
+      "linkquality": "lqi"
+    }
+  },
+  "lamp_storage_5": {
+    "name": "Storage lamp 5",
+    "role": "actuator",
+    "type": "zigbee",
+    "device_class": "plug",
+    "id": "0x845784f6ea54072a",
+    "enabled": true,
+    "measurements": {
+      "state": "onoff",
+      "power": "W",
+      "current": "A",
+      "voltage": "V",
+      "energy": "kWh",
+      "linkquality": "lqi"
+    }
+  },
+  "plug_dehumidifier": {
+    "name": "Dehumidifier",
+    "role": "actuator",
+    "type": "zigbee",
+    "device_class": "plug",
+    "id": "0x5e7d3e4df89a7f62",
+    "enabled": true,
+    "measurements": {
+      "state": "onoff",
+      "power": "W",
+      "current": "A",
+      "voltage": "V",
+      "energy": "kWh",
+      "linkquality": "lqi"
+    }
+  },
+  "heater_storage": {
+    "name": "Storage room heater",
+    "role": "actuator",
+    "type": "zigbee",
+    "device_class": "plug",
+    "id": "0x6a64261bfdc4d56b",
+    "enabled": true,
+    "measurements": {
+      "state": "onoff",
+      "power": "W",
+      "current": "A",
+      "voltage": "V",
+      "energy": "kWh",
+      "linkquality": "lqi"
+    }
+  },
+  "hallway": {
+    "name": "Hallway",
+    "role": "sensor",
+    "type": "BLE",
+    "id": 104,
+    "read_interval_sec": 60,
+    "measurements": {
+      "Temperature": "C",
+      "Humidity": "%",
+      "Battery": "12BitADC"
+    }
+  },
+  "back_door": {
+    "name": "Back door",
+    "role": "sensor",
+    "type": "zigbee",
+    "device_class": "contact",
+    "id": "0x50e881a60d5a7c5e",
+    "measurements": {
+      "contact": "bool",
+      "battery": "%",
+      "linkquality": "lqi",
+      "device_temperature": "C",
+      "voltage": "mV",
+      "power_outage_count": "count",
+      "trigger_count": "count"
+    }
+  },
+  "lamp_hallway": {
+    "name": "Hallway lamp",
+    "role": "actuator",
+    "type": "zigbee",
+    "device_class": "plug",
+    "id": "0x5e6e76df9b924a19",
+    "enabled": true,
+    "measurements": {
+      "state": "onoff",
+      "power": "W",
+      "current": "A",
+      "voltage": "V",
+      "energy": "kWh",
+      "linkquality": "lqi"
+    }
+  },
+  "office": {
+    "name": "Office",
+    "role": "sensor",
+    "type": "BLE",
+    "id": 105,
+    "read_interval_sec": 60,
+    "measurements": {
+      "Temperature": "C",
+      "Humidity": "%",
+      "Battery": "12BitADC"
+    }
+  },
+  "office_door": {
+    "name": "Office door",
+    "role": "sensor",
+    "type": "zigbee",
+    "device_class": "contact",
+    "id": "0xdf99ad4bec173d2d",
+    "measurements": {
+      "contact": "bool",
+      "battery": "%",
+      "linkquality": "lqi",
+      "device_temperature": "C",
+      "voltage": "mV",
+      "power_outage_count": "count",
+      "trigger_count": "count"
+    }
+  },
+  "office_window": {
+    "name": "Office window",
+    "role": "sensor",
+    "type": "zigbee",
+    "device_class": "contact",
+    "id": "0x8104e549c484ed3e",
+    "measurements": {
+      "contact": "bool",
+      "battery": "%",
+      "linkquality": "lqi",
+      "device_temperature": "C",
+      "voltage": "mV",
+      "power_outage_count": "count",
+      "trigger_count": "count"
+    }
+  },
+  "lamp_office": {
+    "name": "Office lamp",
+    "role": "actuator",
+    "type": "zigbee",
+    "device_class": "plug",
+    "id": "0x258868b42d8ecbb2",
+    "enabled": true,
+    "measurements": {
+      "state": "onoff",
+      "power": "W",
+      "current": "A",
+      "voltage": "V",
+      "energy": "kWh",
+      "linkquality": "lqi"
+    }
+  },
+  "plug_computer": {
+    "name": "Office computer",
+    "role": "actuator",
+    "type": "zigbee",
+    "device_class": "plug",
+    "id": "0xf26d7ecae8f42a11",
+    "enabled": true,
+    "measurements": {
+      "state": "onoff",
+      "power": "W",
+      "current": "A",
+      "voltage": "V",
+      "energy": "kWh",
+      "linkquality": "lqi"
+    }
+  },
+  "heater_office": {
+    "name": "Office heater",
+    "role": "actuator",
+    "type": "zigbee",
+    "device_class": "plug",
+    "id": "0x02c3f5d19a3ca8e8",
+    "enabled": true,
+    "measurements": {
+      "state": "onoff",
+      "power": "W",
+      "current": "A",
+      "voltage": "V",
+      "energy": "kWh",
+      "linkquality": "lqi"
+    }
+  },
+  "bathroom": {
+    "name": "Bathroom",
+    "role": "sensor",
+    "type": "BLE",
+    "id": 106,
+    "read_interval_sec": 60,
+    "measurements": {
+      "Temperature": "C",
+      "Humidity": "%",
+      "Battery": "12BitADC"
+    }
+  },
+  "bathroom_door": {
+    "name": "Bathroom door",
+    "role": "sensor",
+    "type": "zigbee",
+    "device_class": "contact",
+    "id": "0x31e92610a252ee36",
+    "measurements": {
+      "contact": "bool",
+      "battery": "%",
+      "linkquality": "lqi",
+      "device_temperature": "C",
+      "voltage": "mV",
+      "power_outage_count": "count",
+      "trigger_count": "count"
+    }
+  },
+  "bathroom_window": {
+    "name": "Bathroom window",
+    "role": "sensor",
+    "type": "zigbee",
+    "device_class": "contact",
+    "id": "0xc5858a3d867e5b53",
+    "measurements": {
+      "contact": "bool",
+      "battery": "%",
+      "linkquality": "lqi",
+      "device_temperature": "C",
+      "voltage": "mV",
+      "power_outage_count": "count",
+      "trigger_count": "count"
+    }
+  },
+  "heater_bathroom": {
+    "name": "Bathroom heater",
+    "role": "actuator",
+    "type": "zigbee",
+    "device_class": "plug",
+    "id": "0xeb375a674feb12cc",
+    "enabled": true,
+    "measurements": {
+      "state": "onoff",
+      "power": "W",
+      "current": "A",
+      "voltage": "V",
+      "energy": "kWh",
+      "linkquality": "lqi"
+    }
+  }
+}

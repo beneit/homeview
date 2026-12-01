@@ -31,15 +31,18 @@ export async function mount(container) {
     try {
       const info = await api.get("system");
       ui.showBanner(errorBox, "");
+      // A fact the answer does not carry at all is left out (the demo has no
+      // uptime or host); one it carries as null is shown as "—".
       const items = [
-        ["Uptime", info.uptime],
-        ["Host", info.hostname],
-        ["Platform", info.platform],
-        ["Python", info.python],
-        ["Version", info.commit ? `${info.commit}${info.commit_date ? ` (${info.commit_date})` : ""}` : null],
-        ["Webservice started", ui.ago(info.service_started)],
-      ];
-      ui.replace(facts, items.map(([k, v]) => [h("dt", null, k), h("dd", null, v || "—")]));
+        ["Uptime", "uptime", info.uptime],
+        ["Host", "hostname", info.hostname],
+        ["Platform", "platform", info.platform],
+        ["Python", "python", info.python],
+        ["Version", "commit", info.commit ? `${info.commit}${info.commit_date ? ` (${info.commit_date})` : ""}` : null],
+        ["Webservice started", "service_started", ui.ago(info.service_started)],
+        ["Demo built", "built", info.built ? ui.ago(info.built) : null],
+      ].filter(([, key]) => key in info);
+      ui.replace(facts, items.map(([k, , v]) => [h("dt", null, k), h("dd", null, v || "—")]));
       if (info.update_pending) ui.setText(message, "An update has been requested and is pending.");
     } catch (e) {
       ui.showBanner(errorBox, `Could not load the system information: ${ui.errorText(e)}`);

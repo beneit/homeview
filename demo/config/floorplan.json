@@ -1,0 +1,602 @@
+{
+  "version": 1,
+  "viewbox": [
+    25,
+    25,
+    1265,
+    916
+  ],
+  "backdrop": {
+    "src": "floorplan.svg",
+    "scale": 1,
+    "offset": [
+      0,
+      0
+    ]
+  },
+  "defaults": {
+    "wall": 15,
+    "wall_stroke": "#333333",
+    "stale_after_sec": 600
+  },
+  "color_scale": {
+    "temperature": [
+      {
+        "max": 0,
+        "color": "#e8eef3"
+      },
+      {
+        "max": 18,
+        "color": "#4a90d9"
+      },
+      {
+        "max": 22,
+        "color": "#e8932a"
+      },
+      {
+        "max": 25,
+        "color": "#e8602a"
+      },
+      {
+        "max": 30,
+        "color": "#d32f2f"
+      },
+      {
+        "max": null,
+        "color": "#8a1c1c"
+      }
+    ]
+  },
+  "elements": [
+    {
+      "id": "door_front_door_1",
+      "kind": "door",
+      "at": [
+        247.1,
+        907.5
+      ],
+      "angle": 0,
+      "length": 75,
+      "hinge": "left",
+      "swing": "out",
+      "opening_fill": "#e5f1ff",
+      "bind": {
+        "node": "front_door",
+        "field": "contact"
+      }
+    },
+    {
+      "id": "door_front_door_2",
+      "kind": "door",
+      "at": [
+        322.1,
+        907.5
+      ],
+      "angle": 0,
+      "length": 75,
+      "hinge": "right",
+      "swing": "out",
+      "opening_fill": "#e5f1ff",
+      "bind": {
+        "node": "front_door",
+        "field": "contact"
+      }
+    },
+    {
+      "id": "window_shop_window_left",
+      "kind": "window",
+      "at": [
+        136.1,
+        907.5
+      ],
+      "angle": 0,
+      "length": 120,
+      "opening_fill": "#e5f1ff",
+      "bind": {
+        "node": "shop_window_left",
+        "field": "contact"
+      }
+    },
+    {
+      "id": "window_shop_window_right",
+      "kind": "window",
+      "at": [
+        484.2,
+        907.5
+      ],
+      "angle": 0,
+      "length": 220,
+      "opening_fill": "#e5f1ff",
+      "bind": {
+        "node": "shop_window_right",
+        "field": "contact"
+      }
+    },
+    {
+      "id": "window_shop_window_side",
+      "kind": "window",
+      "at": [
+        57.5,
+        543.7
+      ],
+      "angle": 90,
+      "length": 220,
+      "opening_fill": "#e5f1ff",
+      "bind": {
+        "node": "shop_window_side",
+        "field": "contact"
+      }
+    },
+    {
+      "id": "door_shop_hallway_door",
+      "kind": "door",
+      "at": [
+        757.5,
+        469.9
+      ],
+      "angle": 90,
+      "length": 90,
+      "hinge": "left",
+      "swing": "in",
+      "opening_fill": "#e5f1ff",
+      "bind": {
+        "node": "shop_hallway_door",
+        "field": "contact"
+      }
+    },
+    {
+      "id": "door_storage_door",
+      "kind": "door",
+      "at": [
+        821.0,
+        407.5
+      ],
+      "angle": 0,
+      "length": 90,
+      "hinge": "right",
+      "swing": "out",
+      "opening_fill": "#fef5d0",
+      "bind": {
+        "node": "storage_door",
+        "field": "contact"
+      }
+    },
+    {
+      "id": "window_storage_window",
+      "kind": "window",
+      "at": [
+        57.5,
+        233.7
+      ],
+      "angle": 90,
+      "length": 120,
+      "opening_fill": "#fef5d0",
+      "bind": {
+        "node": "storage_window",
+        "field": "contact"
+      }
+    },
+    {
+      "id": "door_back_door",
+      "kind": "door",
+      "at": [
+        1257.5,
+        472.1
+      ],
+      "angle": 90,
+      "length": 90,
+      "hinge": "right",
+      "swing": "in",
+      "opening_fill": "#e4fcec",
+      "bind": {
+        "node": "back_door",
+        "field": "contact"
+      }
+    },
+    {
+      "id": "door_office_door",
+      "kind": "door",
+      "at": [
+        1000.4,
+        532.5
+      ],
+      "angle": 0,
+      "length": 90,
+      "hinge": "right",
+      "swing": "in",
+      "opening_fill": "#ffeaea",
+      "bind": {
+        "node": "office_door",
+        "field": "contact"
+      }
+    },
+    {
+      "id": "window_office_window",
+      "kind": "window",
+      "at": [
+        851.5,
+        908.3
+      ],
+      "angle": 0,
+      "length": 120,
+      "opening_fill": "#ffeaea",
+      "bind": {
+        "node": "office_window",
+        "field": "contact"
+      }
+    },
+    {
+      "id": "door_bathroom_door",
+      "kind": "door",
+      "at": [
+        1116.0,
+        532.5
+      ],
+      "angle": 0,
+      "length": 90,
+      "hinge": "left",
+      "swing": "in",
+      "opening_fill": "#f1efff",
+      "bind": {
+        "node": "bathroom_door",
+        "field": "contact"
+      }
+    },
+    {
+      "id": "window_bathroom_window",
+      "kind": "window",
+      "at": [
+        1158.8,
+        908.3
+      ],
+      "angle": 0,
+      "length": 120,
+      "opening_fill": "#f1efff",
+      "bind": {
+        "node": "bathroom_window",
+        "field": "contact"
+      }
+    },
+    {
+      "id": "switch_lamp_shop_1",
+      "kind": "switch",
+      "at": [
+        290,
+        520
+      ],
+      "icon": "lamp",
+      "label": "Lamp 1",
+      "bind": {
+        "node": "lamp_shop_1"
+      }
+    },
+    {
+      "id": "switch_lamp_shop_2",
+      "kind": "switch",
+      "at": [
+        540,
+        520
+      ],
+      "icon": "lamp",
+      "label": "Lamp 2",
+      "bind": {
+        "node": "lamp_shop_2"
+      }
+    },
+    {
+      "id": "switch_lamp_shop_3",
+      "kind": "switch",
+      "at": [
+        290,
+        790
+      ],
+      "icon": "lamp",
+      "label": "Lamp 3",
+      "bind": {
+        "node": "lamp_shop_3"
+      }
+    },
+    {
+      "id": "switch_lamp_shop_4",
+      "kind": "switch",
+      "at": [
+        540,
+        790
+      ],
+      "icon": "lamp",
+      "label": "Lamp 4",
+      "bind": {
+        "node": "lamp_shop_4"
+      }
+    },
+    {
+      "id": "switch_plug_counter",
+      "kind": "switch",
+      "at": [
+        636,
+        600
+      ],
+      "icon": "plug",
+      "label": "Counter",
+      "bind": {
+        "node": "plug_counter"
+      }
+    },
+    {
+      "id": "switch_heater_shop",
+      "kind": "switch",
+      "at": [
+        680,
+        700
+      ],
+      "icon": "heater",
+      "label": "Heater",
+      "bind": {
+        "node": "heater_shop"
+      }
+    },
+    {
+      "id": "switch_lamp_storage_1",
+      "kind": "switch",
+      "at": [
+        220,
+        132
+      ],
+      "icon": "lamp",
+      "label": "Lamp 1",
+      "bind": {
+        "node": "lamp_storage_1"
+      }
+    },
+    {
+      "id": "switch_lamp_storage_2",
+      "kind": "switch",
+      "at": [
+        345,
+        132
+      ],
+      "icon": "lamp",
+      "label": "Lamp 2",
+      "bind": {
+        "node": "lamp_storage_2"
+      }
+    },
+    {
+      "id": "switch_lamp_storage_3",
+      "kind": "switch",
+      "at": [
+        470,
+        132
+      ],
+      "icon": "lamp",
+      "label": "Lamp 3",
+      "bind": {
+        "node": "lamp_storage_3"
+      }
+    },
+    {
+      "id": "switch_lamp_storage_4",
+      "kind": "switch",
+      "at": [
+        595,
+        132
+      ],
+      "icon": "lamp",
+      "label": "Lamp 4",
+      "bind": {
+        "node": "lamp_storage_4"
+      }
+    },
+    {
+      "id": "switch_lamp_storage_5",
+      "kind": "switch",
+      "at": [
+        720,
+        132
+      ],
+      "icon": "lamp",
+      "label": "Lamp 5",
+      "bind": {
+        "node": "lamp_storage_5"
+      }
+    },
+    {
+      "id": "switch_plug_dehumidifier",
+      "kind": "switch",
+      "at": [
+        730,
+        345
+      ],
+      "icon": "fan",
+      "bind": {
+        "node": "plug_dehumidifier"
+      }
+    },
+    {
+      "id": "switch_heater_storage",
+      "kind": "switch",
+      "at": [
+        100,
+        232
+      ],
+      "icon": "heater",
+      "label": "Heater",
+      "bind": {
+        "node": "heater_storage"
+      }
+    },
+    {
+      "id": "switch_lamp_hallway",
+      "kind": "switch",
+      "at": [
+        1095,
+        466
+      ],
+      "icon": "lamp",
+      "label": "Lamp",
+      "bind": {
+        "node": "lamp_hallway"
+      }
+    },
+    {
+      "id": "switch_lamp_office",
+      "kind": "switch",
+      "at": [
+        1005,
+        716
+      ],
+      "icon": "lamp",
+      "label": "Lamp",
+      "bind": {
+        "node": "lamp_office"
+      }
+    },
+    {
+      "id": "switch_plug_computer",
+      "kind": "switch",
+      "at": [
+        832,
+        852
+      ],
+      "icon": "plug",
+      "label": "Computer",
+      "bind": {
+        "node": "plug_computer"
+      }
+    },
+    {
+      "id": "switch_heater_office",
+      "kind": "switch",
+      "at": [
+        795,
+        716
+      ],
+      "icon": "heater",
+      "label": "Heater",
+      "bind": {
+        "node": "heater_office"
+      }
+    },
+    {
+      "id": "switch_heater_bathroom",
+      "kind": "switch",
+      "at": [
+        1110,
+        820
+      ],
+      "icon": "heater",
+      "label": "Heater",
+      "bind": {
+        "node": "heater_bathroom"
+      }
+    },
+    {
+      "id": "climate_outside",
+      "kind": "climate",
+      "at": [
+        1075,
+        230
+      ],
+      "bind": {
+        "temperature": {
+          "node": "outside",
+          "field": "Temperature"
+        },
+        "humidity": {
+          "node": "outside",
+          "field": "Humidity"
+        }
+      }
+    },
+    {
+      "id": "climate_shop_floor",
+      "kind": "climate",
+      "at": [
+        328,
+        617
+      ],
+      "bind": {
+        "temperature": {
+          "node": "shop_floor",
+          "field": "Temperature"
+        },
+        "humidity": {
+          "node": "shop_floor",
+          "field": "Humidity"
+        }
+      }
+    },
+    {
+      "id": "climate_storage",
+      "kind": "climate",
+      "at": [
+        449,
+        236
+      ],
+      "bind": {
+        "temperature": {
+          "node": "storage",
+          "field": "Temperature"
+        },
+        "humidity": {
+          "node": "storage",
+          "field": "Humidity"
+        }
+      }
+    },
+    {
+      "id": "climate_hallway",
+      "kind": "climate",
+      "at": [
+        995,
+        466
+      ],
+      "bind": {
+        "temperature": {
+          "node": "hallway",
+          "field": "Temperature"
+        },
+        "humidity": {
+          "node": "hallway",
+          "field": "Humidity"
+        }
+      }
+    },
+    {
+      "id": "climate_office",
+      "kind": "climate",
+      "at": [
+        907,
+        716
+      ],
+      "bind": {
+        "temperature": {
+          "node": "office",
+          "field": "Temperature"
+        },
+        "humidity": {
+          "node": "office",
+          "field": "Humidity"
+        }
+      }
+    },
+    {
+      "id": "climate_bathroom",
+      "kind": "climate",
+      "at": [
+        1140,
+        716
+      ],
+      "bind": {
+        "temperature": {
+          "node": "bathroom",
+          "field": "Temperature"
+        },
+        "humidity": {
+          "node": "bathroom",
+          "field": "Humidity"
+        }
+      }
+    }
+  ]
+}

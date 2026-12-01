@@ -15,7 +15,9 @@ import time
 from flask import Blueprint
 
 from app.api.common import body_json, fail, ok, requires, services
-from app.util.zigbee import dispatch_specs
+# The Zigbee helpers (and with them paho-mqtt) are imported where they are
+# used, not here, so that the demo export (app/demo/export.py) can import
+# this module's pure functions on a machine without paho-mqtt.
 
 logger = logging.getLogger(__name__)
 
@@ -136,6 +138,7 @@ def actuators_set():
     if command not in COMMANDS:
         return fail(f"unknown command {command!r}; use on, off or toggle")
 
+    from app.util.zigbee import dispatch_specs
     zc = svc.zigbee_client
     before = zc.get_state_time(target)
     sent = dispatch_specs(zc, svc.device_config,
