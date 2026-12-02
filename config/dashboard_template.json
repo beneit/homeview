@@ -11,6 +11,7 @@
     },
     "timezone": "Europe/Berlin",
     "dashboard": {
+        "title": "🌡️ Environment Dashboard",
         "sections": ["floorplan", "plots"],
         "components": {
             "floorplan": {

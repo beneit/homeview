@@ -1,5 +1,6 @@
 /**
- * Dashboard tab: the sections listed in dashboard.json, in that order.
+ * Dashboard tab: the sections listed in dashboard.json, in that order,
+ * under the heading in dashboard.title.
  *
  * "plots" is the time-series block; every other section is a widget from
  * widgets/ in an iframe. A section is shown only if it is
@@ -34,7 +35,7 @@ let plotEls = [];
 export async function mount(container, app) {
   const dash = app.config.dashboard || {};
   const components = dash.components || {};
-  container.append(ui.title("🌡️ Environment Dashboard"));
+  container.append(ui.title(dash.title || "🌡️ Environment Dashboard"));
 
   for (const section of dash.sections || ["plots"]) {
     if (section === "plots") {
