@@ -491,7 +491,9 @@ export async function series(params) {
   const span = Math.max((to - from) / 1000, 1);
   const until = Math.min(to, ctx.now);              // nothing from the future
 
-  const out = await Promise.all(ctx.w.series.nodes.map(async (node) => {
+  const wantedNodes = new Set(String(params.nodes || "").split(",").map((n) => n.trim()).filter(Boolean));
+  const nodes = ctx.w.series.nodes.filter((n) => !wantedNodes.size || wantedNodes.has(n.node));
+  const out = await Promise.all(nodes.map(async (node) => {
     const device = ctx.w.devices[node.node];
     let agg = Math.floor(span / points);
     agg = agg >= 1 && agg > 1.5 * Number(node.read_interval || 0) ? agg : null;

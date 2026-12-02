@@ -32,7 +32,7 @@ import logging
 import os
 
 from app.automation.schema import bool_labels, coerce_onoff, display_unit
-from app.automation.state import OFFLINE, OK, UNKNOWN
+from app.automation.state import OFFLINE, OK, UNKNOWN, field_unit
 from app.floorplan import schema
 
 logger = logging.getLogger(__name__)
@@ -72,7 +72,7 @@ def _value_block(world, device_config, bind, extra_max_age=None):
     node, field = bind["node"], bind["field"]
     reading = _reading(world, node, field, extra_max_age)
     cfg = (device_config or {}).get(node) or {}
-    unit = (cfg.get("measurements") or {}).get(field, "")
+    unit = field_unit(cfg, field)
     return {
         "node": node,
         "field": field,

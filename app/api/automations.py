@@ -40,7 +40,7 @@ from app.automation import schema, status as status_file
 from app.automation.engine import evaluate_condition
 from app.automation.state import (
     KIND_BOOL, KIND_NUMBER, KIND_ONOFF, OK, bool_labels, display_unit,
-    selectable_fields,
+    field_unit, selectable_fields,
 )
 # The Zigbee helpers (and with them paho-mqtt) are imported where they are
 # used, not here, so that the demo export (app/demo/export.py) can import
@@ -276,8 +276,7 @@ def value_options(device_config, device, field, kind):
 
 
 def unit_label(device_config, device, field):
-    cfg = (device_config or {}).get(device) or {}
-    return display_unit((cfg.get("measurements") or {}).get(field, ""))
+    return display_unit(field_unit((device_config or {}).get(device) or {}, field))
 
 
 def editable_fields(device_config, catalog=None):

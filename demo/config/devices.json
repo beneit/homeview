@@ -7,7 +7,7 @@
     "read_interval_sec": 60,
     "measurements": {
       "Temperature": "C",
-      "Humidity": "%",
+      "Humidity": "%RH",
       "Battery": "12BitADC"
     }
   },
@@ -19,7 +19,7 @@
     "read_interval_sec": 60,
     "measurements": {
       "Temperature": "C",
-      "Humidity": "%",
+      "Humidity": "%RH",
       "Battery": "12BitADC"
     }
   },
@@ -207,7 +207,7 @@
     "read_interval_sec": 60,
     "measurements": {
       "Temperature": "C",
-      "Humidity": "%",
+      "Humidity": "%RH",
       "Battery": "12BitADC"
     }
   },
@@ -369,7 +369,7 @@
     "read_interval_sec": 60,
     "measurements": {
       "Temperature": "C",
-      "Humidity": "%",
+      "Humidity": "%RH",
       "Battery": "12BitADC"
     }
   },
@@ -413,7 +413,7 @@
     "read_interval_sec": 60,
     "measurements": {
       "Temperature": "C",
-      "Humidity": "%",
+      "Humidity": "%RH",
       "Battery": "12BitADC"
     }
   },
@@ -505,7 +505,7 @@
     "read_interval_sec": 60,
     "measurements": {
       "Temperature": "C",
-      "Humidity": "%",
+      "Humidity": "%RH",
       "Battery": "12BitADC"
     }
   },

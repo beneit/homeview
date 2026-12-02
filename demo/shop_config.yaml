@@ -564,9 +564,8 @@ dashboard:
       - {field: Temperature,      title: Temperature,       unit: "°C"}
       - {field: Humidity,         title: Humidity,          unit: "%"}
       - {field: AbsoluteHumidity, title: Absolute humidity, unit: "g/m³"}
-      - {field: power,            title: Power,             unit: "W", selectable: true}
-    available_fields: [Temperature, Humidity, AbsoluteHumidity, DewPoint,
-                       Battery, power, state_on]
+      - {by: unit, default: W, selectable: true, title: Group by}
+      - {by: series, selectable: true, title: Database Explorer}
 
 # -----------------------------------------------------------------------------
 #  Automations, in the live format (manual/AUTOMATIONS.md). The key is the

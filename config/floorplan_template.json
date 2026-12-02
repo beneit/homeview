@@ -1,0 +1,79 @@
+{
+  "version": 1,
+  "viewbox": [0, 0, 1000, 700],
+
+  "backdrop": {
+    "src": "floorplan.svg",
+    "scale": 100,
+    "offset": [0, 0]
+  },
+
+  "defaults": {
+    "wall": 16,
+    "opening_fill": "#efe9df",
+    "wall_stroke": "#535e51",
+    "stale_after_sec": 300
+  },
+
+  "color_scale": {
+    "temperature": [
+      {"max": 0,    "color": "#e8eef3"},
+      {"max": 18,   "color": "#4a90d9"},
+      {"max": 22,   "color": "#e8932a"},
+      {"max": 25,   "color": "#e8602a"},
+      {"max": 30,   "color": "#d32f2f"},
+      {"max": null, "color": "#8a1c1c"}
+    ]
+  },
+
+  "elements": [
+    {
+      "id": "label_room",
+      "kind": "label",
+      "at": [500, 350],
+      "text": "REPLACE_WITH_ROOM_NAME",
+      "size": 18,
+      "anchor": "middle"
+    },
+    {
+      "id": "climate_room",
+      "kind": "climate",
+      "at": [500, 250],
+      "label": "REPLACE_WITH_ROOM_NAME",
+      "stale_after_sec": 300,
+      "bind": {
+        "temperature": { "node": "ble_sensor_1", "field": "Temperature" },
+        "humidity":    { "node": "ble_sensor_1", "field": "Humidity" }
+      }
+    },
+    {
+      "id": "window_room",
+      "kind": "window",
+      "at": [500, 33],
+      "angle": 0,
+      "length": 110,
+      "wall": 16,
+      "opening_fill": "#efe9df",
+      "wall_stroke": "#535e51",
+      "bind": { "node": "contact_sensor_1", "field": "contact" }
+    },
+    {
+      "id": "door_room",
+      "kind": "door",
+      "at": [33, 350],
+      "angle": 90,
+      "length": 80,
+      "hinge": "left",
+      "swing": "in"
+    },
+    {
+      "id": "switch_appliance",
+      "kind": "switch",
+      "at": [700, 450],
+      "label": "REPLACE_WITH_APPLIANCE_NAME",
+      "icon": "plug",
+      "command": "toggle",
+      "bind": { "node": "plug_1", "field": "state" }
+    }
+  ]
+}

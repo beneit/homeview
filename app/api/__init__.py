@@ -20,7 +20,8 @@ from werkzeug.exceptions import HTTPException
 from app.api.common import (
     EXTENSION_KEY, FEATURE_REASONS, Services, fail, ok, services,
 )
-from app.automation.schema import display_unit
+from app.automation.schema import display_unit, quantity_label
+from app.automation.state import field_unit
 
 logger = logging.getLogger(__name__)
 
@@ -105,7 +106,8 @@ def config():
     Never config/dashboard.json as it is: that file holds the InfluxDB token.
     Only the ``dashboard`` block, the timezone, and per device what the UI
     needs to label things -- names, roles and, per field, the unit as it
-    should be shown and the kind of value (number, bool, onoff, ...).
+    should be shown and as written in devices.json, the quantity that unit
+    measures, and the kind of value (number, bool, onoff, ...).
     """
     svc = services()
     devices = {}
@@ -113,9 +115,13 @@ def config():
         measurements = cfg.get("measurements") or {}
         fields = {}
         for field, kind in (svc.catalog.get(node) or {}).items():
-            unit = measurements.get(field, "")
+            unit = field_unit(cfg, field)
             fields[field] = {
                 "unit": display_unit(unit),
+                # The unit as devices.json writes it ("C", "%RH"): what the
+                # plots group by, since "%RH" and "%" both display as "%".
+                "raw_unit": unit,
+                "quantity": quantity_label(unit),
                 "kind": kind,
                 # Computed by recorder.py rather than reported by the device.
                 "derived": field not in measurements,

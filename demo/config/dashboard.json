@@ -86,15 +86,6 @@
           "value": "0"
         }
       ],
-      "available_fields": [
-        "Temperature",
-        "Humidity",
-        "AbsoluteHumidity",
-        "DewPoint",
-        "Battery",
-        "power",
-        "state_on"
-      ],
       "panels": [
         {
           "field": "Temperature",
@@ -112,10 +103,15 @@
           "unit": "g/m³"
         },
         {
-          "field": "power",
-          "title": "Power",
-          "unit": "W",
-          "selectable": true
+          "by": "unit",
+          "default": "W",
+          "selectable": true,
+          "title": "Group by"
+        },
+        {
+          "by": "series",
+          "selectable": true,
+          "title": "Database Explorer"
         }
       ]
     }

@@ -15,6 +15,12 @@
  * new span (coarse for a month, full resolution for the last hour) and
  * returns the resolved window; all plots are then pinned to it, so zooming
  * one moves them all. Double-clicking a plot goes back to the default range.
+ *
+ * A panel shows one field, every field of one unit ("Group by"), or one
+ * device·field ("Database Explorer"); see resolvePanel. What can be plotted
+ * is every numeric field in devices.json, derived ones included -- nothing
+ * in dashboard.json lists it. In every panel a device has the same colour,
+ * and a field its own line style.
  */
 import * as api from "../api.js";
 import * as ui from "../ui.js";
@@ -33,7 +39,7 @@ export async function mount(container, app) {
   for (const section of dash.sections || ["plots"]) {
     if (section === "plots") {
       if (!dash.plots) continue;
-      const plots = await buildPlots(dash.plots);
+      const plots = await buildPlots(dash.plots, app.config.devices);
       container.append(plots.root);
       // Plotly measures its element when the plot is created, so the plots
       // are created only once they are on the page.
@@ -64,18 +70,162 @@ export function unmount() {
 /* ------------------------------------------------------------------ *
  *  Plots                                                              *
  * ------------------------------------------------------------------ */
-async function buildPlots(cfg) {
+
+/** Plotly line styles; within a panel each field gets the next one. */
+const DASHES = ["solid", "dash", "dot", "dashdot", "longdash", "longdashdot"];
+
+/**
+ * Every numeric (device, field) of the installation, in the order api/config
+ * lists them, with the units it sends: `unit` as devices.json writes it (the
+ * grouping key), `shown` as displayed, `quantity` what the unit measures.
+ */
+function plottable(devices) {
+  const out = [];
+  for (const [node, device] of Object.entries(devices || {})) {
+    for (const [field, info] of Object.entries(device.fields || {})) {
+      if (info.kind !== "number") continue;
+      const unit = info.raw_unit || "";
+      out.push({
+        node,
+        field,
+        name: device.name || node,
+        unit,
+        shown: info.unit || "",
+        quantity: info.quantity || unit,
+        derived: Boolean(info.derived),
+      });
+    }
+  }
+  return out;
+}
+
+/** "Temperature (C)"; just "C" when the unit is not in the dictionary, "(no unit)" without one. */
+function groupLabel(entry) {
+  if (!entry.unit) return "(no unit)";
+  return entry.quantity && entry.quantity !== entry.unit ? `${entry.quantity} (${entry.unit})` : entry.unit;
+}
+
+/**
+ * One colour per device, the same in every panel: its position in the
+ * device list picks it. The template's colourway first, then hues spaced by
+ * the golden angle, so an installation with more devices than the colourway
+ * has colours still gets one colour per device.
+ */
+function deviceColors(devices, colorway) {
+  const colors = {};
+  Object.keys(devices || {}).forEach((node, index) => {
+    colors[node] = index < colorway.length
+      ? colorway[index]
+      : `hsl(${Math.round(((index - colorway.length) * 137.508) % 360)}, 60%, 62%)`;
+  });
+  return colors;
+}
+
+/**
+ * A panel of dashboard.plots.panels, resolved against the installation.
+ *
+ *   {"field": "Temperature", "title": ..., "unit": ...}     one field, every device that has it
+ *   {"by": "unit", "default": "C", "selectable": true}      every field with that unit; the
+ *                                                           picker lists the units
+ *   {"by": "series", "selectable": true}                    one device·field at a time
+ *
+ * A {"field": ..., "selectable": true} panel without "by" (the old form)
+ * picks among the numeric field names.
+ *
+ * Returns the picker's options and label, the initial choice, and
+ * `view(choice)` -> {title, unit, pairs: [{node, field, name}]}.
+ */
+function resolvePanel(panel, entries) {
+  const by = panel.by || "field";
+
+  if (by === "unit") {
+    const groups = new Map();
+    for (const entry of entries) if (!groups.has(entry.unit)) groups.set(entry.unit, groupLabel(entry));
+    const options = [...groups].map(([value, label]) => ({ label, value }))
+      .sort((a, b) => a.label.localeCompare(b.label));
+    const choice = groups.has(panel.default) ? panel.default : (options[0] || {}).value;
+    return {
+      kind: "select",
+      label: panel.title || "Group by",
+      options,
+      choice,
+      view: (unit) => ({
+        title: groups.get(unit) || "",
+        unit: unit || "",
+        pairs: entries.filter((e) => e.unit === unit),
+      }),
+    };
+  }
+
+  if (by === "series") {
+    const options = entries.map((e) => ({ label: `${e.name} · ${e.field}`, value: { node: e.node, field: e.field } }))
+      .sort((a, b) => a.label.localeCompare(b.label));
+    return {
+      kind: "search",
+      label: panel.title || "Series",
+      options,
+      choice: (options[0] || {}).value || null,
+      view: (pick) => {
+        const entry = pick && entries.find((e) => e.node === pick.node && e.field === pick.field);
+        if (!entry) return { title: "", unit: "", pairs: [] };
+        return {
+          title: `${entry.name} · ${entry.field}`,
+          unit: entry.unit,
+          pairs: [entry],
+        };
+      },
+    };
+  }
+
+  const fixed = (field) => ({
+    title: panel.selectable ? field || "" : panel.title || field,
+    unit: panel.selectable ? (entries.find((e) => e.field === field) || {}).unit || "" : panel.unit || "",
+    pairs: entries.filter((e) => e.field === field),
+  });
+  if (!panel.selectable) return { kind: null, choice: panel.field, view: fixed };
+  const names = [...new Set(entries.map((e) => e.field))].sort((a, b) => a.localeCompare(b));
+  return {
+    kind: "select",
+    label: "Field",
+    options: names.map((f) => ({ label: f, value: f })),
+    choice: names.includes(panel.field) ? panel.field : names[0],
+    view: fixed,
+  };
+}
+
+/**
+ * The fields of a panel in the order they get line styles: measured before
+ * derived, then the field most devices have, so in the temperature group
+ * Temperature is solid and DewPoint is not.
+ */
+function lineStyleOrder(pairs) {
+  const stats = new Map();
+  for (const p of pairs) {
+    const s = stats.get(p.field) || { field: p.field, derived: p.derived, count: 0 };
+    s.count += 1;
+    stats.set(p.field, s);
+  }
+  return [...stats.values()]
+    .sort((a, b) => (a.derived - b.derived) || (b.count - a.count) || a.field.localeCompare(b.field))
+    .map((s) => s.field);
+}
+
+async function buildPlots(cfg, devices) {
   const presets = cfg.presets || [];
-  const panels = cfg.panels || [];
   const defaultRange = cfg.default_range || "-24h";
   const template = await loadTemplate();
   const colorway = (template && template.layout && template.layout.colorway) || [];
+  const entries = plottable(devices);
+  const colors = deviceColors(devices, colorway);
 
   // The one shared range: {mode: "relative", value} or {mode: "absolute", start, stop}.
   let range = { mode: "relative", value: defaultRange };
-  let picked = (panels.find((p) => p.selectable) || {}).field || null;
   let requestNo = 0;
-  const nodeColors = {};
+
+  const panels = (cfg.panels || []).map((panel) => {
+    const resolved = resolvePanel(panel, entries);
+    return { ...resolved, current: resolved.view(resolved.choice) };
+  });
 
   const errorBox = ui.banner("error");
   const startInput = h("input", { type: "datetime-local" });
@@ -101,12 +251,19 @@ async function buildPlots(cfg) {
 
   plotEls = panels.map(() => h("div", { class: "plot" }));
   const blocks = panels.map((panel, index) => {
-    if (!panel.selectable) return plotEls[index];
-    const fieldOptions = (cfg.available_fields || []).map((f) => ({ label: f, value: f }));
+    if (!panel.kind) return plotEls[index];
+    const pick = (value) => {
+      panel.choice = value;
+      panel.current = panel.view(value);
+      load();
+    };
+    const picker = panel.options.length === 0
+      ? h("span", { style: { color: "var(--muted)" } }, "nothing to plot")
+      : panel.kind === "search"
+        ? ui.searchSelect(panel.options, panel.choice, pick)
+        : ui.select(panel.options, panel.choice, pick);
     return h("div", null,
-      h("div", { class: "field-picker" },
-        h("label", null, "Field: "),
-        ui.select(fieldOptions, picked, (value) => { picked = value; load(); })),
+      h("div", { class: "field-picker" }, h("label", null, `${panel.label}: `), picker),
       plotEls[index]);
   });
 
@@ -151,8 +308,16 @@ async function buildPlots(cfg) {
 
   async function load() {
     highlightPreset();
-    const fields = [...new Set(panels.map((p) => (p.selectable ? picked : p.field)).filter(Boolean))];
-    const params = { fields: fields.join(",") };
+    const pairs = panels.flatMap((panel) => panel.current.pairs);
+    if (!pairs.length) {                      // nothing configured that exists
+      panels.forEach((panel, index) => window.Plotly.react(plotEls[index], [], layoutFor(panel, null, template)));
+      return;
+    }
+    // Only the devices some panel shows, and the union of their fields.
+    const params = {
+      fields: [...new Set(pairs.map((p) => p.field))].join(","),
+      nodes: [...new Set(pairs.map((p) => p.node))].join(","),
+    };
     if (range.mode === "absolute") Object.assign(params, { start: range.start, stop: range.stop });
     else params.range = range.value;
 
@@ -164,27 +329,34 @@ async function buildPlots(cfg) {
       if (mine === requestNo) ui.showBanner(errorBox, `Could not load the plots: ${ui.errorText(e)}`);
       return;
     }
-    if (mine !== requestNo) return;           // a newer range was asked for meanwhile
+    if (mine !== requestNo) return;           // a newer range or pick was asked for meanwhile
     ui.showBanner(errorBox, data.series.filter((s) => s.error).map((s) => `${s.name}: ${s.error}`));
 
-    data.series.forEach((s) => {
-      if (!(s.node in nodeColors)) nodeColors[s.node] = colorway[Object.keys(nodeColors).length % (colorway.length || 1)];
-    });
+    const byNode = Object.fromEntries(data.series.map((s) => [s.node, s]));
     startInput.value = data.window.input_start;
     stopInput.value = data.window.input_stop;
 
     panels.forEach((panel, index) => {
-      const field = panel.selectable ? picked : panel.field;
-      const traces = data.series
-        .filter((s) => s.fields[field])
-        .map((s) => ({
+      const { pairs: shown } = panel.current;
+      // Colour says which device, line style which field.
+      const fieldOrder = lineStyleOrder(shown);
+      const several = fieldOrder.length > 1;
+      const traces = [];
+      for (const pair of shown) {
+        const line = (byNode[pair.node] || { fields: {} }).fields[pair.field];
+        if (!line) continue;
+        traces.push({
           type: "scattergl",
           mode: "lines",
-          name: s.name,
-          x: s.fields[field].t,
-          y: s.fields[field].v,
-          line: nodeColors[s.node] ? { color: nodeColors[s.node] } : undefined,
-        }));
+          name: several ? `${pair.name} · ${pair.field}` : pair.name,
+          x: line.t,
+          y: line.v,
+          line: {
+            color: colors[pair.node],
+            dash: DASHES[fieldOrder.indexOf(pair.field) % DASHES.length],
+          },
+        });
+      }
       window.Plotly.react(plotEls[index], traces, layoutFor(panel, data.window, template));
     });
   }
@@ -196,17 +368,18 @@ async function buildPlots(cfg) {
  * The layout of one panel. The x axis is pinned to the resolved window; its
  * own uirevision changes with that window, so a new range always wins over a
  * zoom the user made before, while the y axis and the legend keep whatever
- * the user did to them across refreshes.
+ * the user did to them across refreshes -- until another group or series is
+ * picked, which starts them afresh.
  */
 function layoutFor(panel, window_, template) {
-  const unit = panel.unit || "";
+  const { title, unit } = panel.current;
   const layout = {
-    title: { text: unit ? `${panel.title} (${unit})` : panel.title },
+    title: { text: unit && !title.includes(`(${unit})`) ? `${title} (${unit})` : title },
     height: 320,
     margin: { l: 50, r: 20, t: 40, b: 30 },
     yaxis: { title: { text: unit } },
     xaxis: { type: "date" },
-    uirevision: "keep",
+    uirevision: `keep|${JSON.stringify(panel.choice ?? null)}`,
     showlegend: true,
   };
   if (template) layout.template = template;

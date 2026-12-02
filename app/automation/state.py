@@ -121,6 +121,15 @@ _POLLED_INTERVAL_FACTOR = 10
 _DERIVED_TEMP_HUMIDITY = ("DewPoint", "AbsoluteHumidity")
 _DERIVED_SWITCH = ("state_on",)
 
+# The units of the derived fields, which devices.json cannot give since it does
+# not list them. They make DewPoint a temperature and state_on a 0/1 series
+# wherever units matter -- most of all in the plots that group by unit.
+DERIVED_UNITS = {
+    "DewPoint": "C",
+    "AbsoluteHumidity": "g/m3",
+    "state_on": "0/1",
+}
+
 # A note appended to a field's label where the name alone invites a wrong
 # guess. state_on exists because "ON"/"OFF" is a string: InfluxDB cannot
 # integrate it, so recorder.py stores a 1.0/0.0 twin and "how many hours was
@@ -168,6 +177,17 @@ def field_catalog(device_config):
     return catalog
 
 
+def field_unit(device_cfg, field):
+    """
+    The devices.json unit of a field, as written there ("C", "%RH", "mV"),
+    including the derived fields'. "" if unknown.
+    """
+    measurements = (device_cfg or {}).get("measurements") or {}
+    if field in measurements:
+        return measurements[field]
+    return DERIVED_UNITS.get(field, "")
+
+
 def default_max_age(device_cfg, field, kind):
     """
     How old a value of this field may be before it stops being trusted.
@@ -197,7 +217,7 @@ def format_value(device_config, node, field, value):
     if value is None:
         return "—"
     cfg = (device_config or {}).get(node) or {}
-    unit = (cfg.get("measurements") or {}).get(field, "")
+    unit = field_unit(cfg, field)
     kind = field_kind(unit) if unit else None
     if isinstance(value, bool):
         return bool_labels(cfg, field)[value]

@@ -1,0 +1,80 @@
+{
+    "ble_sensor_1": {
+        "name": "REPLACE_WITH_ROOM_NAME",
+        "role": "sensor",
+        "type": "BLE",
+        "id": 1,
+        "read_interval_sec": 5,
+        "measurements": {
+            "Temperature": "C",
+            "Humidity": "%RH",
+            "Battery": "12BitADC"
+        }
+    },
+    "dht11_sensor_1": {
+        "name": "REPLACE_WITH_ROOM_NAME",
+        "role": "sensor",
+        "type": "DHT11",
+        "id": "dht11_1",
+        "read_interval_sec": 10,
+        "measurements": {
+            "Temperature": "C",
+            "Humidity": "%RH"
+        }
+    },
+    "contact_sensor_1": {
+        "name": "REPLACE_WITH_WINDOW_OR_DOOR_NAME",
+        "role": "sensor",
+        "type": "zigbee",
+        "device_class": "contact",
+        "id": "REPLACE_WITH_IEEE_ADDRESS",
+        "measurements": {
+            "contact": "bool",
+            "battery": "%",
+            "linkquality": "lqi",
+            "device_temperature": "C",
+            "voltage": "mV",
+            "power_outage_count": "count",
+            "trigger_count": "count"
+        },
+        "value_labels": {
+            "contact": {"true": "closed", "false": "open"}
+        }
+    },
+    "plug_1": {
+        "name": "REPLACE_WITH_APPLIANCE_NAME",
+        "role": "actuator",
+        "type": "zigbee",
+        "device_class": "plug",
+        "id": "REPLACE_WITH_IEEE_ADDRESS",
+        "enabled": true,
+        "measurements": {
+            "state": "onoff",
+            "power": "W",
+            "current": "A",
+            "voltage": "V",
+            "energy": "kWh",
+            "linkquality": "lqi"
+        }
+    },
+    "remote_1": {
+        "name": "REPLACE_WITH_REMOTE_NAME",
+        "role": "remote",
+        "type": "zigbee",
+        "device_class": "scene_switch",
+        "id": "REPLACE_WITH_IEEE_ADDRESS",
+        "measurements": {
+            "action": "event",
+            "battery": "%",
+            "linkquality": "lqi"
+        },
+        "actions": {
+            "1_single": [{"target": "plug_1", "command": "toggle"}],
+            "1_double": [{"target": "plug_1", "command": "on"}],
+            "1_hold":   [{"target": "plug_1", "command": "off"}],
+            "2_single": [{"targets": ["plug_1"], "command": "toggle"}],
+            "2_double": [{"target": "plug_1", "payload": {"power_on_behavior": "previous"}}],
+            "2_hold":   []
+        }
+    }
+}

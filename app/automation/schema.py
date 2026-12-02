@@ -76,8 +76,37 @@ DOCUMENT_VERSION = 1
 # shown verbatim; the empty string means "a bare number reads better".
 UNIT_DISPLAY = {
     "C": "\u00b0C",
+    "%RH": "%",
+    "g/m3": "g/m\u00b3",
     "bool": "", "onoff": "", "event": "", "string": "", "text": "",
-    "count": "", "lqi": "", "12BitADC": "",
+    "count": "", "lqi": "", "12BitADC": "", "0/1": "",
+}
+
+# The quantity a devices.json unit measures, for the plots that group fields
+# by unit. The unit string is the grouping key, so it has to say what is
+# measured, not just how: relative humidity is "%RH" because a plain "%" is
+# also what a Zigbee battery reports, and the two must not share a panel.
+# "V" and "mV" both read "Voltage" but stay separate groups. A unit missing
+# here is shown as itself.
+UNIT_QUANTITIES = {
+    "C": "Temperature",
+    "%RH": "Relative humidity",
+    "g/m3": "Absolute humidity",
+    "%": "Percent",
+    "12BitADC": "Raw ADC",
+    "V": "Voltage",
+    "mV": "Voltage",
+    "A": "Current",
+    "mA": "Current",
+    "W": "Power",
+    "kWh": "Energy",
+    "Wh": "Energy",
+    "hPa": "Pressure",
+    "ppm": "Concentration",
+    "lx": "Illuminance",
+    "lqi": "Link quality",
+    "count": "Count",
+    "0/1": "On/off",
 }
 
 # device_class -> default labels for a boolean field. "false" on its own is
@@ -685,6 +714,13 @@ def display_unit(unit):
     return UNIT_DISPLAY.get(unit, unit)
 
 
+def quantity_label(unit):
+    """What a devices.json unit measures ("C" -> "Temperature"); the unit itself if unknown."""
+    if not unit:
+        return ""
+    return UNIT_QUANTITIES.get(unit, unit)
+
+
 def bool_labels(device_cfg, field=None):
     """
     Labels for a boolean field: the device's own override, else its class's
@@ -737,8 +773,8 @@ def _value_phrase(value, unit="", labels=None):
 def _unit_of(device_config, device, field):
     if not device_config:
         return ""
-    cfg = device_config.get(device) or {}
-    return display_unit((cfg.get("measurements") or {}).get(field, ""))
+    from app.automation.state import field_unit      # state imports this module
+    return display_unit(field_unit(device_config.get(device) or {}, field))
 
 
 def _labels_of(device_config, device, field=None):

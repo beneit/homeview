@@ -1,0 +1,71 @@
+{
+    "influx": {
+        "url": "REPLACE_WITH_INFLUX_URL",
+        "token": "REPLACE_WITH_INFLUX_TOKEN",
+        "org": "REPLACE_WITH_INFLUX_ORG",
+        "bucket": "REPLACE_WITH_INFLUX_BUCKET_PREFIX"
+    },
+    "server": {
+        "host": "0.0.0.0",
+        "port": 5000
+    },
+    "timezone": "Europe/Berlin",
+    "dashboard": {
+        "sections": ["floorplan", "plots"],
+        "components": {
+            "floorplan": {
+                "src": "floorplan.html",
+                "height": 660,
+                "refresh_sec": 10
+            },
+            "advisor": {
+                "src": "humidity_advisor.html",
+                "height": 510,
+                "refresh_sec": 0
+            }
+        },
+        "overview": {
+            "sensor_order": [],
+            "fields": ["Temperature", "Humidity"],
+            "lookback": "-1h",
+            "color_scale": {
+                "field": "Temperature",
+                "stops": [
+                    {"max": 0,    "color": "#e8eef3"},
+                    {"max": 18,   "color": "#4a90d9"},
+                    {"max": 22,   "color": "#e8932a"},
+                    {"max": 25,   "color": "#e8602a"},
+                    {"max": 30,   "color": "#d32f2f"},
+                    {"max": null, "color": "#8a1c1c"}
+                ]
+            }
+        },
+        "advisor": {
+            "indoor_sensor": "REPLACE_WITH_INDOOR_DEVICE_KEY",
+            "outdoor_sensor": "REPLACE_WITH_OUTDOOR_DEVICE_KEY",
+            "lookback": "-1h"
+        },
+        "plots": {
+            "refresh_sec": 300,
+            "default_range": "-24h",
+            "target_max_points": 1500,
+            "presets": [
+                {"label": "1H",  "value": "-1h"},
+                {"label": "1D",  "value": "-24h"},
+                {"label": "3D",  "value": "-72h"},
+                {"label": "1W",  "value": "-168h"},
+                {"label": "1M",  "value": "-720h"},
+                {"label": "All", "value": "0"}
+            ],
+            "panels": [
+                {"by": "unit",   "selectable": true, "title": "Group by"},
+                {"by": "series", "selectable": true, "title": "Database Explorer"}
+            ]
+        }
+    },
+    "mqtt": {
+        "host": "localhost",
+        "port": 1883,
+        "base_topic": "zigbee2mqtt"
+    }
+}

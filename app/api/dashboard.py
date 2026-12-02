@@ -157,7 +157,7 @@ def build_query(bucket, fields, win, agg_seconds):
 
 
 def query_earliest_utc(query_api, org, sensors):
-    """Earliest timestamp across all sensor buckets (for the 'All' preset)."""
+    """Earliest timestamp across all device buckets (for the 'All' preset)."""
     earliest = None
     for _node, cfg in sensors.items():
         bucket = cfg.get("bucket")
@@ -279,11 +279,12 @@ def series():
 
     Query parameters:
         fields  comma-separated field names (required)
+        nodes   comma-separated device keys to query (default: every device)
         range   relative range ('-24h', '0' or 'all' for everything), or
         start, stop   absolute bounds (naive = local time, or with Z/offset)
         points  target number of points per line (default from config)
 
-    Returns per sensor ``{node, name, aggregate_seconds, fields: {F: {t, v}}}``
+    Returns per device ``{node, name, aggregate_seconds, fields: {F: {t, v}}}``
     and the resolved window (as axis range and as From/To box values).
     """
     svc = services()
@@ -324,10 +325,17 @@ def series():
     win = resolve_window(
         store, default_range,
         earliest_fn=lambda: query_earliest_utc(query_api, svc.influx_org,
-                                               svc.sensor_config))
+                                               svc.device_config))
 
+    # Every device, not only the sensors: a plug's power and a remote's
+    # battery are plotted like any reading. The frontend picks the
+    # (device, field) pairs each panel shows, and names the devices it needs
+    # so that the other buckets are not queried at all.
+    wanted = {n.strip() for n in request.args.get("nodes", "").split(",") if n.strip()}
     out = []
-    for node, cfg in svc.sensor_config.items():
+    for node, cfg in svc.device_config.items():
+        if wanted and node not in wanted:
+            continue
         bucket = cfg.get("bucket")
         if not bucket:
             continue

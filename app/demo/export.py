@@ -61,7 +61,7 @@ if ROOT not in sys.path:
 
 from app.automation.schema import bool_labels, display_unit  # noqa: E402
 from app.automation.state import (  # noqa: E402
-    KIND_BOOL, KIND_NUMBER, KIND_ONOFF, WorldState, field_catalog,
+    KIND_BOOL, KIND_NUMBER, KIND_ONOFF, WorldState, field_catalog, field_unit,
 )
 from app.automation.store import AutomationStore  # noqa: E402
 from app.floorplan import live as floorplan_live  # noqa: E402
@@ -494,7 +494,7 @@ def bake_world(demo, world, decimals, coarse_fields, switches):
         measurements = cfg.get("measurements") or {}
         fields = {}
         for field, kind in demo.catalog[node].items():
-            raw_unit = measurements.get(field, "")
+            raw_unit = field_unit(cfg, field)
             entry = {
                 "kind": kind,
                 "unit": display_unit(raw_unit),
@@ -557,7 +557,7 @@ def bake_world(demo, world, decimals, coarse_fields, switches):
         "series": {
             "nodes": [{"node": n, "read_interval": c.get("read_interval_sec", 5),
                        "fields": coarse_fields.get(n, [])}
-                      for n, c in demo.sensors.items()],
+                      for n, c in demo.devices.items()],
         },
         "floorplan": {"open_value": openings, "commandable": commandable},
     }
@@ -758,8 +758,8 @@ def export(demo_dir, out):
             if numbers:
                 decimals[(name, field)] = 0 if all(v.is_integer() for v in numbers) else 2
         write_tracks(demo, name, wide, out)
-        if name in demo.sensors:
-            coarse_fields[name] = write_coarse(demo, name, wide, out)
+        # Every device, as api/series plots every device.
+        coarse_fields[name] = write_coarse(demo, name, wide, out)
         if name in demo.actuators:
             history = switch_history(demo, name, wide)
             if history:
