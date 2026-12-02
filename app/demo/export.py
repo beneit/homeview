@@ -11,8 +11,8 @@ What it does (see designs/frontend-port-design.md, "Export"):
    config the live app would reject fails the export. If ``demo/data/raw/``
    is empty, run ``demo/generate.py`` first.
 2. Copy ``static/`` to the output and replace ``js/mode.js`` with the demo
-   version. The widgets (``assets/*.html``) go to ``widgets/``, next to the
-   demo's floorplan drawing.
+   version. Of ``static/widgets/`` only the pages (``*.html``) are copied;
+   the demo's floorplan drawing goes next to them, never the apartment's.
 3. Write ``demo.json`` (loop, banner, effects, build date and commit) and
    ``data/capabilities.json``.
 4. Write every API document that does not change over time by calling the
@@ -211,8 +211,8 @@ class Demo:
             if not comp:
                 raise ExportError(f"dashboard.sections lists {section!r} but "
                                   f"dashboard.components has no entry for it")
-            if not os.path.exists(os.path.join(ROOT, "assets", comp["src"])):
-                raise ExportError(f"widget {comp['src']!r} not found in assets/")
+            if not os.path.exists(os.path.join(ROOT, "static", "widgets", comp["src"])):
+                raise ExportError(f"widget {comp['src']!r} not found in static/widgets/")
         if "advisor" in (self.dash.get("sections") or []) and not self.dash.get("advisor"):
             raise ExportError("the advisor section is listed but there is no "
                               "advisor block")
@@ -632,17 +632,24 @@ def prepare_out(out):
 
 def copy_frontend(demo, out):
     static = os.path.join(ROOT, "static")
-    shutil.copytree(static, out, dirs_exist_ok=True,
-                    ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
+    static_widgets = os.path.join(static, "widgets")
+    junk = shutil.ignore_patterns("__pycache__", "*.pyc")
+
+    def ignore(folder, names):
+        skipped = set(junk(folder, names))
+        # Only the widget pages: static/widgets/floorplan.svg is the
+        # apartment, which stays private. Anything else that is not a page
+        # (a drawing under another name) stays behind for the same reason.
+        if os.path.normcase(os.path.abspath(folder)) == os.path.normcase(static_widgets):
+            skipped |= {n for n in names if not n.endswith(".html")}
+        return skipped
+
+    shutil.copytree(static, out, dirs_exist_ok=True, ignore=ignore)
     with open(os.path.join(out, "js", "mode.js"), "w", encoding="utf-8") as f:
         f.write(DEMO_MODE_JS)
 
     widgets = os.path.join(out, "widgets")
     os.makedirs(widgets, exist_ok=True)
-    # Only the widget pages: assets/floorplan.svg is the apartment, which
-    # stays private.
-    for page in glob.glob(os.path.join(ROOT, "assets", "*.html")):
-        shutil.copy2(page, widgets)
     if demo.floorplan_store is not None:
         src = demo.floorplan_store.snapshot()["backdrop"]["src"]
         drawing = os.path.join(demo.dir, "assets", src)

@@ -84,7 +84,7 @@ class FloorplanStore:
     """
     In-memory floorplan config plus the file behind it.
 
-    Dash serves requests on several threads, hence the lock.
+    Flask serves requests on several threads, hence the lock.
     """
 
     def __init__(self, path=DEFAULT_PATH, device_config=None, catalog=None):

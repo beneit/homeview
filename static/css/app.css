@@ -1,7 +1,7 @@
 /*
- * The look of the Dash app, carried over: dark background, a sidebar, and
- * the card / pill vocabulary from app/tabs/ui.py. The colour names match the
- * constants there.
+ * The look of the old Dash app, carried over: dark background, a sidebar,
+ * and the card / pill vocabulary and colour names of its (since deleted)
+ * app/tabs/ui.py.
  */
 :root {
   --bg: #111111;

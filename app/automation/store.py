@@ -157,7 +157,7 @@ class AutomationStore:
     process exactly as they were. The engine in the recorder notices the new
     file within one tick, so saving *is* deploying.
 
-    Dash callbacks run on several threads, hence the lock.
+    Flask serves requests on several threads, hence the lock.
     """
 
     def __init__(self, path=DEFAULT_PATH, device_config=None, catalog=None):

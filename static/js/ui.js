@@ -69,7 +69,7 @@ export function setText(el, text) {
 }
 
 /* ------------------------------------------------------------------ *
- *  The shared vocabulary (from app/tabs/ui.py)                        *
+ *  The shared vocabulary (carried over from the Dash app)            *
  * ------------------------------------------------------------------ */
 
 /** Page heading, as the Dash tabs had it. */
@@ -131,7 +131,7 @@ function formatInZone(date, options) {
 }
 
 /**
- * A unix timestamp (seconds) as a short relative time, like app/tabs/ui.ago():
+ * A unix timestamp (seconds) as a short relative time, as the Dash app wrote it:
  * "40s ago", "12m ago", then "14:05", then "03.11. 14:05".
  */
 export function ago(timestamp, never = "never") {

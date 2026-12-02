@@ -1,7 +1,7 @@
 """
 Automations: time- and sensor-driven rules that switch actuators.
 
-The package is deliberately free of Dash imports, because it is used from two
+The package is deliberately free of web framework imports, because it is used from two
 processes with different jobs:
 
     recorder.py    owns :class:`~app.automation.engine.AutomationEngine`. It is

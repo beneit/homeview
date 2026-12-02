@@ -6,7 +6,7 @@ System routes.
 
 The update itself is done by the ``system-updater`` service that bootstrap.py
 installs: it watches for ``.update_trigger`` in the project directory. This
-route only writes that file, as the Dash button did.
+route only writes that file.
 """
 
 import logging

@@ -5,8 +5,7 @@ Dashboard routes: the plotted time series, and the two widgets' readings.
     GET api/overview   the overview widget
     GET api/advisor    the humidity advisor widget (only if configured)
 
-The time-range rules live here, moved out of ``app/tabs/dashboard.py``
-unchanged, and the Dash tab calls them until it is deleted:
+The time-range rules (as the old Dash dashboard had them):
 
 * a range is either *relative* (``-24h``, or ``0``/``all`` for everything) or
   *absolute* (a start and a stop);
@@ -19,8 +18,8 @@ Times and time zones
 --------------------
 Plotly.js has no notion of time zones: it draws a date string at the wall-clock
 time written in it. So the series come back as *naive local* strings in the
-configured timezone (``2026-11-30 18:36:00``), exactly what the Dash plots
-used, and the plots look the same whatever zone the browser is in. For the
+configured timezone (``2026-11-30 18:36:00``), as the old Dash plots
+did, and the plots look the same whatever zone the browser is in. For the
 same reason ``start``/``stop`` may be sent back naive (a zoom on the plot, the
 From/To boxes) and are then read as local time; with a ``Z`` or an offset they
 are taken as written.
@@ -60,7 +59,7 @@ _INPUT_FORMAT = "%Y-%m-%dT%H:%M"
 
 
 # ---------------------------------------------------------------------- #
-#  Range resolution (moved from app/tabs/dashboard.py)                   #
+#  Range resolution                                                     #
 # ---------------------------------------------------------------------- #
 def parse_relative_seconds(value):
     """'-24h' -> 86400 (seconds). Supports m/h/d/w."""

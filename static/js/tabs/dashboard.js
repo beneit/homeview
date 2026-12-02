@@ -2,7 +2,7 @@
  * Dashboard tab: the sections listed in dashboard.json, in that order.
  *
  * "plots" is the time-series block; every other section is a widget from
- * assets/ in an iframe, as under Dash. A section is shown only if it is
+ * widgets/ in an iframe. A section is shown only if it is
  * listed, so an installation without the humidity advisor simply has none.
  *
  * The plots share one time range. Three things change it:

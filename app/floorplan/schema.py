@@ -451,10 +451,10 @@ def _backdrop(errs, data):
 
     src = value.get("src")
     if not isinstance(src, str) or not _SAFE_SRC_RE.match(src):
-        # A bare filename, because it is resolved under assets/ and handed
+        # A bare filename, because it is resolved next to the floorplan widget and handed
         # straight to the browser. Anything with a slash in it would let the
         # config point the renderer somewhere it has no business fetching from.
-        errs.add('"backdrop.src" must be a plain file name inside assets/, '
+        errs.add('"backdrop.src" must be a plain file name inside static/widgets/, '
                  f'got {src!r}')
         return None
 

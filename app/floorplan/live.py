@@ -209,7 +209,7 @@ def element_payload(element, world, device_config):
     return out
 
 
-def backdrop_payload(backdrop, assets_dir="assets"):
+def backdrop_payload(backdrop, assets_dir="static/widgets"):
     """
     The backdrop block, with the source turned into a URL the browser can use.
 
@@ -218,9 +218,10 @@ def backdrop_payload(backdrop, assets_dir="assets"):
     keep serving the cached copy of a floorplan you have just redrawn.
 
     The URL is relative to the floorplan widget's page, because the drawing is
-    always served next to it: ``/assets/`` under Dash, ``/app/widgets/`` for
-    the new frontend, a sub-path on GitHub Pages for the demo. An absolute
-    ``/assets/...`` would only be right in the first of those.
+    always served next to it: ``/widgets/`` on the Pi, a sub-path on GitHub
+    Pages for the demo. An absolute ``/widgets/...`` would break the second.
+    ``assets_dir`` is the folder the drawing is read from for the buster:
+    ``static/widgets`` live, ``demo/assets`` in the demo export.
     """
     out = dict(backdrop)
     src = backdrop.get("src", "")
@@ -234,7 +235,7 @@ def backdrop_payload(backdrop, assets_dir="assets"):
 
 
 def payload(config, world, device_config, config_version, load_errors=(),
-            assets_dir="assets"):
+            assets_dir="static/widgets"):
     """The complete ``/api/floorplan`` document."""
     return {
         "config_version": config_version,

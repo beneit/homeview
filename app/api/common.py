@@ -74,13 +74,14 @@ class Services:
         catalog (dict): ``{device: {field: kind}}``.
         status_path (str): the engine's status file; None for the default.
         root (str): the project directory (where ``.update_trigger`` goes).
-        assets_dir (str): where the widgets and the floorplan drawing live.
+        assets_dir (str): where the floorplan drawing lives (next to the
+            widgets): ``static/widgets`` live, ``demo/assets`` in the export.
     """
 
     def __init__(self, *, dashboard_config, device_config, influx_client=None,
                  influx_org=None, zigbee_client=None, world=None,
                  automation_store=None, floorplan_store=None, catalog=None,
-                 status_path=None, root=".", assets_dir="assets"):
+                 status_path=None, root=".", assets_dir="static/widgets"):
         self.dashboard_config = dashboard_config or {}
         self.device_config = device_config or {}
         self.influx_client = influx_client

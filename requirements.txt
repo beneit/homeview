@@ -1,8 +1,7 @@
 RPi.GPIO
 adafruit-blinka
 adafruit-circuitpython-dht
-dash
-plotly
+flask
 influxdb-client
 bleak
 pytz

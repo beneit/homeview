@@ -7,15 +7,15 @@ Run from the repository root::
 
 No browser, no broker, no InfluxDB and no hardware: the Zigbee and InfluxDB
 clients are replaced by small fakes, and the automations file lives in a
-temporary directory. What is being checked is what the new frontend relies
-on: that every route answers JSON (errors included), that a missing feature
+temporary directory. What is being checked is what the frontend relies on:
+that every route answers JSON (errors included), that a missing feature
 answers 503 with its name, that the presentation config never carries the
 InfluxDB token, that the automation buttons and the editor's save, preview
 and delete do what the Dash versions did, and that the validator's messages
 come back attached to the right part of the form.
 
-This replaces the list half of util/automations_ui_test.py, which tests the
-Dash tab and goes with it at the switch-over.
+It replaced util/automations_ui_test.py, which tested the Dash tab and went
+with it at the switch-over.
 """
 
 import json
@@ -234,8 +234,8 @@ def test_shell_routes():
         check("the broker reads as connected", body["features"]["zigbee"] is True)
         check("reasons come along, for the greyed-out tooltips",
               "influx" in body["reasons"])
-        check("the API is also mounted under /app/api",
-              client.get("/app/api/capabilities").status_code == 200)
+        check("the API is mounted only at /api (the /app/api copy is gone)",
+              client.get("/app/api/capabilities").status_code == 404)
 
         r = client.get("/api/config")
         text = r.get_data(as_text=True)

@@ -2,16 +2,9 @@
 The JSON API: every route the frontend (and the widgets) talk to.
 
 Each module here is a Flask blueprint for one part of the app. They are
-collected under one parent blueprint, which :func:`register` mounts twice:
-
-    /api/...       what the widgets in assets/ call (as ../api/...) and what
-                   scripts call; after the switch-over also the new frontend
-    /app/api/...   what the new frontend calls while it lives at /app/ next to
-                   Dash. Its URLs are relative ("api/sensors"), so from
-                   /app/index.html they resolve here.
-
-Mounting the same routes twice costs nothing and means no file in static/ ever
-has to know whether it is being served at / or at /app/.
+collected under one parent blueprint, which :func:`register` mounts at
+``/api``: the frontend calls it as ``api/...`` (relative to /), the widgets
+in ``static/widgets/`` as ``../api/...``, and scripts as ``/api/...``.
 
 This module itself serves the two routes the frontend asks for first:
 ``capabilities`` (which features work right now) and ``config`` (the
@@ -66,17 +59,16 @@ def create_blueprint():
     return api
 
 
-def register(flask_app, svc, prefixes=("/api", "/app/api")):
+def register(flask_app, svc, prefixes=("/api",)):
     """
     Attach the API to a Flask app.
 
     Args:
-        flask_app: ``dash_app.server`` today, a plain Flask app after the
-            switch-over.
+        flask_app: the Flask app (webservice.py's, or the demo export's).
         svc (Services): what the routes work with.
-        prefixes: where to mount it. The first mount keeps the blueprint's own
-            name; later ones get a suffix, which Flask requires to tell them
-            apart.
+        prefixes: where to mount it, ``/api`` by default. The first mount
+            keeps the blueprint's own name; later ones get a suffix, which
+            Flask requires to tell them apart.
     """
     flask_app.extensions[EXTENSION_KEY] = svc
     api = create_blueprint()
@@ -86,7 +78,7 @@ def register(flask_app, svc, prefixes=("/api", "/app/api")):
 
     # An unknown URL under an API prefix never reaches a blueprint, so its 404
     # would be Flask's HTML page. Answer those in JSON too; anything else
-    # (Dash's pages, the static files) keeps its normal 404 page.
+    # (the static files) keeps its normal 404 page.
     @flask_app.errorhandler(404)
     def _not_found(e):
         if any(request.path.startswith(p + "/") for p in prefixes):

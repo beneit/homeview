@@ -6,9 +6,7 @@ import os
 import sys
 from datetime import datetime
 
-import dash
-from dash import html, Input, Output
-from flask import redirect, send_from_directory
+from flask import Flask, redirect, send_from_directory
 from influxdb_client import InfluxDBClient
 from influxdb_client.client.write_api import SYNCHRONOUS
 
@@ -16,7 +14,6 @@ from app.api import Services, register as register_api
 from app.automation.state import WorldState, cached_reader, field_catalog
 from app.automation.store import DEFAULT_PATH as AUTOMATIONS_PATH, AutomationStore
 from app.floorplan.store import DEFAULT_PATH as FLOORPLAN_PATH, FloorplanStore
-from app.tabs import dashboard, models, system, sensors, actuators
 from app.util.influxdb import get_bucket_from_sensor, get_latest_reading
 from app.util.zigbee import ZigbeeClient
 
@@ -28,13 +25,12 @@ logging.basicConfig(
     handlers=[logging.StreamHandler(sys.stdout)]
 )
 
-# Dash is a single-page app: every callback is an HTTP POST to
-# /_dash-update-component, and the tabs poll on dcc.Interval components. The
-# WSGI server logs one INFO line per request, so an open browser produces a
-# steady stream of them -- several per poll, none of them about anything that
-# happened. They drown the application's own log in journalctl, so the request
-# logger is raised to WARNING (where a 4xx/5xx still shows). Set
-# WERKZEUG_LOG_LEVEL=INFO to get them back when debugging the HTTP layer.
+# The frontend polls the JSON API from every open tab and widget. The WSGI
+# server logs one INFO line per request, so an open browser produces a steady
+# stream of them, none of them about anything that happened. They drown the
+# application's own log in journalctl, so the request logger is raised to
+# WARNING (where a 4xx/5xx still shows). Set WERKZEUG_LOG_LEVEL=INFO to get
+# them back when debugging the HTTP layer.
 logging.getLogger('werkzeug').setLevel(
     os.environ.get('WERKZEUG_LOG_LEVEL', 'WARNING').upper())
 
@@ -50,7 +46,7 @@ with open("config/devices.json") as f:
 #   sensor   -> recorded and plotted (Dashboard / Sensors tabs)
 #   actuator -> switchable (Actuators tab)
 #   remote   -> sends button presses; recorder.py turns them into commands
-SENSOR_CONFIG = {k: v for k, v in DEVICE_CONFIG.items() if v.get("role", "sensor") == "sensor"}
+# app/api makes the same split for its routes (app.api.common.Services).
 CONTROL_CONFIG = {k: v for k, v in DEVICE_CONFIG.items()
                   if v.get("role") in ("actuator", "remote") and v.get("type") == "zigbee"}
 # Every Zigbee device, whatever its role. The webservice subscribes to the
@@ -72,9 +68,6 @@ MQTT_PORT = DASHBOARD_CONFIG.get("mqtt", {}).get("port", 1883)
 MQTT_BASE_TOPIC = DASHBOARD_CONFIG.get("mqtt", {}).get("base_topic", "zigbee2mqtt")
 
 TIMEZONE = DASHBOARD_CONFIG.get("timezone", "Europe/Berlin")
-DASH_CFG = DASHBOARD_CONFIG["dashboard"]
-# plots sub-config gets the timezone injected so the plot code can localize times
-PLOTS_CFG = {**DASH_CFG["plots"], "timezone": TIMEZONE}
 
 
 # ---------- AUTOMATIONS ----------
@@ -189,22 +182,27 @@ WORLD = WorldState(
 )
 
 
-# ---------- DASH APP ----------
-dash_app = dash.Dash(__name__, suppress_callback_exceptions=True)
-dash_app.title = "Homeview"
+# ---------- FLASK APP ----------
+# The browser gets static files from static/ (the frontend, with the widgets in
+# static/widgets/) and JSON from /api/... (app/api/). There is no server-side
+# rendering: every page is plain HTML/JS. See designs/frontend-port-design.md.
+STATIC_DIR = os.path.join(PROJECT_ROOT, "static")
+WIDGETS_DIR = os.path.join(STATIC_DIR, "widgets")
 
-DARK_MODE = True
-THEME = "plotly_dark" if DARK_MODE else "plotly_white"
-BG_COLOR = "#111111" if DARK_MODE else "#ffffff"
-TEXT_COLOR = "#e0e0e0" if DARK_MODE else "#000000"
+# static_folder=None: the routes below serve static/ themselves, at /, without
+# caching (an edited file shows up on the next reload, as under Dash).
+app = Flask(__name__, static_folder=None)
+
+# Some Windows installs map .js to text/plain in the registry, and browsers
+# refuse to run an ES module served that way.
+mimetypes.add_type("text/javascript", ".js")
+mimetypes.add_type("text/javascript", ".mjs")
 
 
-# ---------- JSON API AND THE NEW FRONTEND ----------
+# ---------- JSON API ----------
 # Every JSON route lives in app/api/ as a Flask blueprint; this only hands the
-# blueprints what was built above. The API is mounted at /api (used by the
-# widgets in assets/, which call ../api/..., and by scripts) and at /app/api
-# (used by the new frontend while it runs next to Dash at /app/). See
-# designs/frontend-port-design.md.
+# blueprints what was built above. The frontend's URLs are relative
+# ("api/sensors"), the widgets' too ("../api/..." from widgets/).
 SERVICES = Services(
     dashboard_config=DASHBOARD_CONFIG,
     device_config=DEVICE_CONFIG,
@@ -216,168 +214,33 @@ SERVICES = Services(
     floorplan_store=FLOORPLAN_STORE,
     catalog=FIELD_CATALOG,
     root=PROJECT_ROOT,
-    assets_dir="assets",
+    assets_dir=WIDGETS_DIR,
 )
-register_api(dash_app.server, SERVICES)
-
-# Some Windows installs map .js to text/plain in the registry, and browsers
-# refuse to run an ES module served that way.
-mimetypes.add_type("text/javascript", ".js")
-mimetypes.add_type("text/javascript", ".mjs")
-STATIC_DIR = os.path.join(PROJECT_ROOT, "static")
-ASSETS_DIR = os.path.join(PROJECT_ROOT, "assets")
+register_api(app, SERVICES)
 
 
-@dash_app.server.route("/app")
-def new_frontend_redirect():
-    # Without the trailing slash the page's relative URLs ("api/...",
-    # "js/main.js") would resolve against / instead of /app/.
-    return redirect("/app/")
-
-
-@dash_app.server.route("/app/")
-def new_frontend_index():
+# ---------- FRONTEND ----------
+@app.route("/")
+def frontend_index():
     return send_from_directory(STATIC_DIR, "index.html", max_age=0)
 
 
-@dash_app.server.route("/app/widgets/<path:filename>")
-def new_frontend_widgets(filename):
-    # The widgets stay in assets/ (Dash serves that folder itself) until the
-    # switch-over; the new shell reaches them here. floorplan.svg sits next to
-    # floorplan.html, which is why the backdrop URL is relative.
-    return send_from_directory(ASSETS_DIR, filename, max_age=0)
-
-
-@dash_app.server.route("/app/<path:filename>")
-def new_frontend_static(filename):
+@app.route("/<path:filename>")
+def frontend_static(filename):
+    # The API's routes are more specific than this one, so they win; an
+    # unknown /api/... path ends here and is answered as a JSON 404 by the
+    # handler app/api registers.
     return send_from_directory(STATIC_DIR, filename, max_age=0)
 
 
-
-# ---------- DASHBOARD TAB LAYOUT (config-driven section order) ----------
-def build_dashboard_tab(theme):
-    components = DASH_CFG.get("components", {})
-    children = []
-    for section in DASH_CFG.get("sections", ["plots"]):
-        if section == "plots":
-            children.append(dashboard.get_layout(theme, PLOTS_CFG))
-            continue
-        comp = components.get(section)
-        if not comp:
-            logging.warning(f"dashboard.sections lists '{section}' but no component is configured")
-            continue
-        src = comp["src"]
-        height = comp.get("height", 300)
-        refresh = comp.get("refresh_sec", 0)
-        children.append(
-            html.Iframe(
-                id=f"{section}-iframe",
-                src=f"/assets/{src}?refresh={refresh}",
-                style={
-                    "width": "100%",
-                    "height": f"{height}px",
-                    "border": "none",
-                    "marginBottom": "1.5em",
-                },
-            )
-        )
-    return html.Div(children)
-
-
-dash_app.layout = html.Div(
-    style={"display": "flex", "height": "100vh", "backgroundColor": BG_COLOR, "color": TEXT_COLOR},
-    children=[
-        html.Div(
-            [
-                html.H2("🏠 Dashboard", style={"textAlign": "center", "marginBottom": "2em"}),
-                html.Div(
-                    [
-                        html.Div("Dashboard", id="nav-dashboard", n_clicks=0,
-                                 style={"padding": "10px", "cursor": "pointer"}),
-                        html.Div("Sensors", id="nav-sensors", n_clicks=0,
-                                 style={"padding": "10px", "cursor": "pointer"}),
-                        html.Div("Actuators", id="nav-actuators", n_clicks=0,
-                                 style={"padding": "10px", "cursor": "pointer"}),
-                        html.Div("Models", id="nav-models", n_clicks=0,
-                                 style={"padding": "10px", "cursor": "pointer"}),
-                        html.Div("System", id="nav-system", n_clicks=0,
-                                 style={"padding": "10px", "cursor": "pointer"}),
-                    ]
-                ),
-            ],
-            style={
-                "width": "220px",
-                "backgroundColor": "#222222" if DARK_MODE else "#f8f8f8",
-                "padding": "20px",
-                "boxShadow": "2px 0 5px rgba(0,0,0,0.2)",
-            },
-        ),
-        html.Div(
-            id="main-content",
-            style={"flex": 1, "padding": "2em", "overflowY": "scroll"},
-        ),
-    ],
-)
-
-
-# Register tab callbacks
-@dash_app.callback(
-    Output("main-content", "children"),
-    Output("nav-dashboard", "style"),
-    Output("nav-sensors", "style"),
-    Output("nav-actuators", "style"),
-    Output("nav-models", "style"),
-    Output("nav-system", "style"),
-    Input("nav-dashboard", "n_clicks"),
-    Input("nav-sensors", "n_clicks"),
-    Input("nav-actuators", "n_clicks"),
-    Input("nav-models", "n_clicks"),
-    Input("nav-system", "n_clicks"),
-)
-def switch_tab(dash_click, sensors_click, actuators_click, model_click, system_click):
-    ctx = dash.callback_context
-    if not ctx.triggered:
-        section = "nav-dashboard"
-    else:
-        section = ctx.triggered[0]["prop_id"].split(".")[0]
-
-    base_style = {"padding": "10px", "cursor": "pointer"}
-    active_style = base_style | {"backgroundColor": "#333333" if DARK_MODE else "#dddddd"}
-
-    # Select layout based on clicked button
-    if section == "nav-sensors":
-        main_content = sensors.get_layout()
-        styles = (base_style, active_style, base_style, base_style, base_style)
-    elif section == "nav-actuators":
-        main_content = actuators.get_layout(DEVICE_CONFIG, AUTOMATION_STORE,
-                                            FIELD_CATALOG)
-        styles = (base_style, base_style, active_style, base_style, base_style)
-    elif section == "nav-models":
-        main_content = models.get_layout()
-        styles = (base_style, base_style, base_style, active_style, base_style)
-    elif section == "nav-system":
-        main_content = system.get_layout()
-        styles = (base_style, base_style, base_style, base_style, active_style)
-    else:  # default to dashboard
-        main_content = build_dashboard_tab(THEME)
-        styles = (active_style, base_style, base_style, base_style, base_style)
-
-    return (main_content,) + styles
-
-
-# Register callbacks that belong specifically to the dashboard tab
-dashboard.register_dashboard_callbacks(dash_app, client, SENSOR_CONFIG, INFLUX_ORG, THEME, PLOTS_CFG)
-
-# Register callbacks for the sensors tab
-sensors.register_sensors_callbacks(dash_app, client, SENSOR_CONFIG, INFLUX_ORG, TIMEZONE)
-
-# Register callbacks for the actuators tab (this also covers the automations
-# section embedded in it)
-actuators.register_actuators_callbacks(dash_app, zigbee_client, DEVICE_CONFIG, TIMEZONE,
-                                       automation_store=AUTOMATION_STORE,
-                                       catalog=FIELD_CATALOG, world=WORLD)
+@app.route("/app")
+@app.route("/app/")
+def old_frontend_address():
+    # The new frontend ran at /app/ next to Dash until the switch-over; keep
+    # bookmarks working. The hash (#sensors) survives the redirect.
+    return redirect("/", code=301)
 
 
 # ---------- MAIN ----------
 if __name__ == "__main__":
-    dash_app.run(host=HOST, port=PORT, debug=False)
+    app.run(host=HOST, port=PORT, debug=False)

@@ -5,7 +5,7 @@ switches on top of it.
 
 Setting it up is three jobs:
 
-1. **Draw the apartment** and export it as `assets/floorplan.svg`.
+1. **Draw the apartment** and export it as `static/widgets/floorplan.svg`.
 2. **Fit the drawing** into a centimetre grid — two numbers, measured once.
 3. **List what goes on top** in `config/floorplan.json` — one entry per badge,
    window, door and switch.
@@ -21,7 +21,7 @@ drawing.
 
 ## 1. Draw the apartment
 
-Use any online floorplan tool and export **SVG** to `assets/floorplan.svg`.
+Use any online floorplan tool and export **SVG** to `static/widgets/floorplan.svg`.
 
 Three things the drawing must do:
 
@@ -100,7 +100,7 @@ Getting `scale` right also makes `"wall": 16` actually 16 cm on screen.
 
 ### Redrawing later
 
-Overwrite `assets/floorplan.svg` and reload — the browser is not allowed to
+Overwrite `static/widgets/floorplan.svg` and reload — the browser is not allowed to
 cache it. If the new export uses a different frame, redo `offset` and
 `viewbox`. Every element stays where it was.
 
@@ -317,7 +317,7 @@ which validates your real `config/floorplan.json` against your real
 
 ## 6. Placing elements
 
-1. Open `assets/floorplan.svg` in a text editor and find the wall you want —
+1. Open `static/widgets/floorplan.svg` in a text editor and find the wall you want —
    room rectangles and wall lines carry their coordinates in plain text.
 2. Convert: `cm = scale × export + offset`, per axis.
 3. That gives `at`. `angle` is `0` for a horizontal wall, `90` for a vertical
@@ -343,12 +343,13 @@ In `config/dashboard.json`:
 }
 ```
 
-`refresh_sec` is the poll interval and `height` the panel height in pixels. The
+`src` is a page in `static/widgets/`, shown in an iframe. `refresh_sec` is
+the poll interval and `height` the panel height in pixels. The
 drawing scales to fit and keeps its aspect ratio, so with a `viewbox` of
 931 × 671 a 660 px panel suits a 900 px-wide column. Too tall and the drawing
 is centred in empty space; too short and it shrinks. Nothing breaks either way.
 
-The floorplan replaces `assets/overview.html`, which is simply dropped from
+The floorplan replaces `overview.html`, which is simply dropped from
 `sections`.
 
 ---

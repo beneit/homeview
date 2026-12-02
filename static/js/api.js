@@ -14,7 +14,7 @@
  * data, simulated switches, edits kept in this browser). They are imported
  * only when the page runs as the demo, so the live page never loads them.
  *
- * All URLs are relative, because the page may be served at /, at /app/, or
+ * All URLs are relative, because the page is served at / on the Pi and
  * under a sub-path on GitHub Pages.
  */
 import { MODE } from "./mode.js";

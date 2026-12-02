@@ -10,7 +10,7 @@
    * ------------------------------------------------------------------ *
    * The background is deliberately transparent. The apartment outline is
    * not rectangular and never fills the panel, so the area around it is
-   * whatever the Dash page behind this iframe is -- which is how it stays
+   * whatever the page behind this iframe is -- which is how it stays
    * matched to the site theme without this file knowing what that theme is.
    */
   :root {
@@ -286,12 +286,12 @@
 // way every other asset widget in this project is configured.
 var REFRESH_SEC = parseInt(new URLSearchParams(location.search).get('refresh') || '10', 10);
 // Relative, because this page is served one folder below wherever the API
-// is mounted: /assets/ under Dash, /app/widgets/ for the new frontend.
+// is mounted: /widgets/ on the Pi, <sub-path>/widgets/ in the demo.
 var API = '../api/';
 
 // In the static demo there is no API behind ../api/: the page embedding this
-// widget answers for it (window.homeview in js/api.js). Live -- under Dash at
-// /assets/, or in the new frontend -- this is plain fetch.
+// widget answers for it (window.homeview in js/api.js). Live, this is plain
+// fetch.
 function apiFetch(path, init) {
   var bridge = null;
   try {

@@ -41,11 +41,11 @@ no restart. Runtime state (last fired, skip reasons, engine heartbeat) is kept s
 `logs/automations_status.json`. See manual/AUTOMATIONS.md.
 
 ## config/floorplan.json
-The main dashboard view: your own drawing of the apartment (`assets/floorplan.svg`, which you
-export from any floorplan tool) with live readings and clickable controls laid over it. The drawing is a dumb backdrop with no ids - it is maintained by
+The main dashboard view: your own drawing of the apartment (`static/widgets/floorplan.svg`, which you
+export from any floorplan tool; it is gitignored) with live readings and clickable controls laid over it. The drawing is a dumb backdrop with no ids - it is maintained by
 drawing - and this file says what sits on top of it and what each thing is bound to - it is maintained
 by typing. Neither job requires touching the other file. Served by `/api/floorplan`, drawn by
-`assets/floorplan.html`, and re-read on every poll, so an edit takes effect with no restart and no
+`static/widgets/floorplan.html`, and re-read on every poll, so an edit takes effect with no restart and no
 refresh. See manual/FLOORPLAN.md; `python3 util/floorplan_test.py` checks it against devices.json
 with no browser, broker or database.
 
@@ -64,14 +64,15 @@ The data replays in a four-week loop; switches and automation edits are simulate
 visitor's browser ("Reset demo" forgets them). See designs/frontend-port-design.md, "The demo".
 
 ## webservice.py
-Services functionalities such as data visualization and machine learning use cases. Some functions and variables are
-defined in config/dashboard.json. The Actuators tab also lists the automations, with an on/off switch, a "Run now"
-button and a warning when the engine in recorder.py is not reporting.
+A Flask app that serves the frontend at `http://<pi>:5000/` and the JSON API it talks to at `/api/...`. Some
+functions and variables are defined in config/dashboard.json. The Actuators tab also lists the automations, with an
+on/off switch, a "Run now" button and a warning when the engine in recorder.py is not reporting.
 
-## The new frontend (`/app/`)
-The Dash frontend is being replaced by a plain HTML/JS one in `static/` (no framework, no build step), so the same
-files can also run as a static demo. Until the switch-over both run side by side: Dash at `http://<pi>:5000/`, the
-new frontend at `http://<pi>:5000/app/`. It talks to the JSON API in `app/api/`, which is mounted at `/api/...`
-(used by the widgets in `assets/` and by scripts) and at `/app/api/...`. `GET /api/capabilities` says which parts
-work right now; controls that need a missing part are greyed out. `python3 util/api_test.py` checks the API with
-no browser, broker or database. See designs/frontend-port-design.md.
+## The frontend (`static/`)
+Plain HTML/JS with no framework and no build step, so the same files also run as the static demo: `index.html`,
+`js/` (one module per tab, `api.js` is the only file that knows URLs), `css/`, vendored Plotly.js in `vendor/`, and
+the dashboard widgets in `widgets/` (floorplan, overview, humidity advisor; shown as iframes). The JSON API lives in
+`app/api/`, one Flask blueprint per part. `GET /api/capabilities` says which parts work right now; controls that
+need a missing part are greyed out. `python3 util/api_test.py` checks the API with no browser, broker or database.
+See designs/frontend-port-design.md. (The Dash frontend it replaced was removed in December 2026; the old address
+`/app/` redirects to `/`.)

@@ -473,7 +473,7 @@ def test_real_config():
     world = FakeWorld.__new__(FakeWorld)
     WorldState.__init__(world, devices, zigbee_client=None, timezone="Europe/Berlin")
     body = live.payload(config, world, devices, config_version="test",
-                        load_errors=errors, assets_dir="assets")
+                        load_errors=errors, assets_dir="static/widgets")
     check("the payload serialises as JSON", isinstance(json.dumps(body), str))
     check("every element reaches the payload",
           len(body["elements"]) == len(config["elements"]))

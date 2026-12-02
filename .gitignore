@@ -9,7 +9,7 @@ config/floorplan.json
 
 generate_demo_files/*
 Claude outputs/*
-assets/floorplan.svg
+static/widgets/floorplan.svg
 designs/
 logs/
 site/
