@@ -22,6 +22,7 @@ from app.api.common import (
 )
 from app.automation.schema import display_unit, quantity_label
 from app.automation.state import field_unit
+from app.devices.derive import is_derived
 
 logger = logging.getLogger(__name__)
 
@@ -123,8 +124,8 @@ def config():
                 "raw_unit": unit,
                 "quantity": quantity_label(unit),
                 "kind": kind,
-                # Computed by recorder.py rather than reported by the device.
-                "derived": field not in measurements,
+                # Computed by the device's interface rather than reported.
+                "derived": is_derived(field),
             }
         entry = {key: cfg[key] for key in _DEVICE_PUBLIC_KEYS if key in cfg}
         entry["name"] = cfg.get("name", node)

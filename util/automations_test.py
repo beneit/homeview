@@ -30,7 +30,8 @@ from app.automation import schema, status as status_file, store
 from app.automation.engine import AutomationEngine, evaluate_conditions
 from app.automation.engine import evaluate_condition
 from app.automation.state import WorldState, field_catalog
-from app.util.zigbee import build_set_payload
+from app.devices import Devices
+from app.devices.commands import spec_command
 
 # ---------------------------------------------------------------------- #
 #  Fixtures                                                              #
@@ -38,17 +39,17 @@ from app.util.zigbee import build_set_payload
 DEVICES = {
     "plug_1": {
         "name": "TV", "role": "actuator", "type": "zigbee", "device_class": "plug",
-        "id": "0xaaaa", "measurements": {"state": "onoff", "power": "W"},
+        "id": "0xaaaa", "measurements": {"state_on": "onoff", "power": "W"},
     },
     "plug_2": {
         "name": "Corner Light", "role": "actuator", "type": "zigbee",
         "device_class": "plug", "id": "0xbbbb",
-        "measurements": {"state": "onoff", "power": "W"},
+        "measurements": {"state_on": "onoff", "power": "W"},
     },
     "nRF52_3": {
         "name": "Living Room", "role": "sensor", "type": "BLE", "id": 3,
         "read_interval_sec": 5,
-        "measurements": {"Temperature": "C", "Humidity": "%"},
+        "measurements": {"Temperature": "C", "Humidity": "%RH"},
     },
     "aqara_door_1": {
         "name": "Living Room Window", "role": "sensor", "type": "zigbee",
@@ -191,7 +192,7 @@ def test_schema():
 
     _, errors = schema.validate_automation(
         automation(conditions=[{"kind": "device", "device": "plug_1",
-                                "field": "state", "op": ">", "value": "ON"}]), CATALOG)
+                                "field": "state_on", "op": ">", "value": 1}]), CATALOG)
     check("ordered comparison on a switch field is rejected",
           any("use == or !=" in e for e in errors), errors)
 
@@ -212,10 +213,10 @@ def test_schema():
     check("threshold trigger normalises", normalised["trigger"]["value"] == 24.0)
 
     text = schema.summary(automation(
-        conditions=[{"kind": "device", "device": "plug_1", "field": "state",
-                     "op": "==", "value": "ON"}]), DEVICES)
+        conditions=[{"kind": "device", "device": "plug_1", "field": "state_on",
+                     "op": "==", "value": 1}]), DEVICES)
     check("summary reads as a sentence",
-          "At 11:00" in text and "TV state is ON" in text and "Corner Light ON" in text,
+          "At 11:00" in text and "TV state_on is ON" in text and "Corner Light ON" in text,
           text)
 
 
@@ -278,38 +279,43 @@ def test_case_insensitivity():
     errs = schema._Errors("x")
 
     stored = set()
-    for written in ("ON", "on", "On", True):
+    for written in ("ON", "on", "On", True, 1, 1.0):
         good, _ = schema.validate_automation(automation(conditions=[
-            {"kind": "device", "device": "plug_1", "field": "state",
+            {"kind": "device", "device": "plug_1", "field": "state_on",
              "op": "==", "value": written}]), CATALOG)
         stored.add(good["conditions"][0]["value"])
-    check("however a switch condition is written, it stores as 'ON'",
-          stored == {"ON"}, stored)
+    check("however a switch condition is written, it stores as 1",
+          stored == {1}, stored)
 
     world = FakeWorld()
     results = set()
-    for reported in ("ON", "on", "On"):
-        world.set("plug_1", "state", reported)
-        for want in ("ON", "on"):
+    for reported in (1.0, 1):
+        world.set("plug_1", "state_on", reported)
+        for want in (1, "ON", "on"):
             result, _ = evaluate_condition(
-                world, {"kind": "device", "device": "plug_1", "field": "state",
-                        "op": "==", "value": want}, device_config=DEVICES)
+                world, {"kind": "device", "device": "plug_1", "field": "state_on",
+                        "op": "==", "value": schema.coerce_onoff(want)},
+                device_config=DEVICES)
             results.add(result)
-    check("a switch condition matches regardless of either side's case",
+    check("a switch condition matches the stored 1.0",
           results == {True}, results)
 
+    devices = Devices(DEVICES)
     published = set()
     for written in ("on", "ON", "On"):
         action = schema.validate_action(
             {"target": "plug_2", "command": written}, CATALOG, errs, 0)
-        published.add(build_set_payload(action)["state"])
+        form, cmd = spec_command(action)
+        published.add(devices.get("plug_2").native_command(cmd)["state"])
     check("however a command is written, it publishes as 'ON'",
           published == {"ON"}, published)
 
     action = schema.validate_action(
         {"target": "plug_2", "payload": {"state": "on", "power_on_behavior": "on"}},
         CATALOG, errs, 0)
-    payload = build_set_payload(action)
+    form, payload = spec_command(action)
+    check("a raw payload is sent as the native format",
+          form == "native", form)
     check("a raw payload's state is normalised to uppercase",
           payload["state"] == "ON", payload)
     check("the rest of a raw payload is left alone",
@@ -317,9 +323,9 @@ def test_case_insensitivity():
 
     good, _ = schema.validate_automation(automation(
         trigger={"kind": "state_change", "device": "plug_1",
-                 "field": "state", "to": "on"}), CATALOG)
+                 "field": "state_on", "to": "on"}), CATALOG)
     check("a state_change target value is normalised too",
-          good["trigger"]["to"] == "ON", good["trigger"])
+          good["trigger"]["to"] == 1, good["trigger"])
 
 
 # ---------------------------------------------------------------------- #
@@ -524,8 +530,8 @@ def test_state_change():
         # A restart with the value already at the target must not fire.
         engine, dispatcher, _, world, _ = build(tmp, [automation(
             trigger={"kind": "state_change", "device": "plug_1",
-                     "field": "state", "to": "ON"})])
-        world.set("plug_1", "state", "ON")
+                     "field": "state_on", "to": 1})])
+        world.set("plug_1", "state_on", 1.0)
         engine.tick()
         engine.tick()
         check("starting up already in the target state does not fire",
@@ -586,20 +592,20 @@ def test_threshold():
 def test_conditions():
     section("conditions")
     with tempfile.TemporaryDirectory() as tmp:
-        condition = {"kind": "device", "device": "plug_1", "field": "state",
-                     "op": "==", "value": "ON"}
+        condition = {"kind": "device", "device": "plug_1", "field": "state_on",
+                     "op": "==", "value": 1}
         engine, dispatcher, status, world, _ = build(
             tmp, [automation(conditions=[condition])])
 
-        world.set("plug_1", "state", "OFF")
+        world.set("plug_1", "state_on", 0.0)
         world.advance(120)
         engine.tick()
         check("a false condition blocks the fire", dispatcher.count == 0)
         check("the blocking reason names the device",
-              any("TV · state" in reason for _, reason in status.skips), status.skips)
+              any("TV · state_on" in reason for _, reason in status.skips), status.skips)
 
         world.advance(24 * 3600)
-        world.set("plug_1", "state", "ON")
+        world.set("plug_1", "state_on", 1.0)
         engine.tick()
         check("a true condition lets it through", dispatcher.count == 1)
 

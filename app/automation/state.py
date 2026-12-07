@@ -4,19 +4,20 @@ WorldState: what every device is reporting *right now*.
 This is the layer the automation engine evaluates against, and it exists
 because neither existing source is sufficient on its own:
 
-    * the :class:`~app.util.zigbee.ZigbeeClient` cache already holds the last
-      full payload of every Zigbee device -- recorder.py registers sensors,
-      actuators and remotes alike -- together with availability and a
+    * the :class:`~app.devices.zigbee.client.ZigbeeClient` cache already holds
+      the last full payload of every Zigbee device -- recorder.py registers
+      sensors, actuators and remotes alike -- together with availability and a
       timestamp. For contact sensors and plugs this is authoritative and
-      instant, because Zigbee2MQTT republishes on every change.
+      instant, because Zigbee2MQTT republishes on every change. The payload is
+      native ("state": "ON"), so it is read through the device's interface
+      (:mod:`app.devices`), which turns it into the record the database gets
+      ("state_on": 1.0).
 
-    * BLE and polled sensors have no such cache. recorder.py decodes an
-      advertisement and puts it straight on the InfluxDB queue, after which it
-      is gone. So WorldState keeps its own dict, fed by a single hook in
-      ``influx_writer_task`` -- deliberately there rather than in
-      ``detection_callback``, because by that point the payload has been
-      normalised and the derived fields (DewPoint, AbsoluteHumidity, state_on)
-      have been added, so the cache holds exactly what the database holds.
+    * BLE and polled sensors have no such cache. Their interfaces put records
+      straight on the writer queue, after which they are gone. So WorldState
+      keeps its own dict, fed by a single hook in ``influx_writer_task``. Every
+      record goes through it, written to the database or not, so the cache
+      holds what the interfaces reported, derived fields included.
 
 No InfluxDB query is involved in evaluating an automation.
 
@@ -67,6 +68,9 @@ from app.automation.schema import (
     BOOL_LABELS, DEFAULT_BOOL_LABELS, KIND_BOOL, KIND_EVENT, KIND_NUMBER,
     KIND_ONOFF, KIND_STRING, bool_labels, display_unit,
 )
+from app.devices import build as build_device
+from app.devices.derive import is_derived
+from app.devices.fields import field_kind
 
 logger = logging.getLogger(__name__)
 
@@ -75,10 +79,9 @@ logger = logging.getLogger(__name__)
 # so it should not have to know which half of the package owns value labels.
 __all__ = [
     "OK", "STALE", "OFFLINE", "UNKNOWN", "Reading", "WorldState",
-    "field_kind", "field_catalog", "default_max_age", "format_value",
+    "field_kind", "field_catalog", "field_unit", "default_max_age", "format_value",
     "cached_reader",
     "selectable_fields", "bool_labels", "BOOL_LABELS", "DEFAULT_BOOL_LABELS",
-    "FIELD_NOTES",
 ]
 
 # Value statuses, in order of increasing usability.
@@ -93,17 +96,6 @@ Reading = namedtuple("Reading", "value timestamp status age")
 # "caller did not express an opinion".
 _DEFAULT = object()
 
-# Unit strings in devices.json that denote a non-numeric value. Everything else
-# ("C", "%", "W", "V", "A", "kWh", "mV", "lqi", "count", "12BitADC", ...) is a
-# number, which is why the unit field doubles as a type annotation.
-_UNIT_KINDS = {
-    "bool": KIND_BOOL,
-    "onoff": KIND_ONOFF,
-    "event": KIND_EVENT,
-    "string": KIND_STRING,
-    "text": KIND_STRING,
-}
-
 # Fields that change so slowly that an age limit would only produce false alarms.
 _SLOW_FIELDS = {
     "battery", "linkquality", "device_temperature", "voltage",
@@ -117,75 +109,42 @@ _MAINS_TELEMETRY_MAX_AGE = 30 * 60
 _POLLED_MIN_MAX_AGE = 60
 _POLLED_INTERVAL_FACTOR = 10
 
-# Derived fields recorder.py computes and stores but devices.json does not list.
-_DERIVED_TEMP_HUMIDITY = ("DewPoint", "AbsoluteHumidity")
-_DERIVED_SWITCH = ("state_on",)
-
-# The units of the derived fields, which devices.json cannot give since it does
-# not list them. They make DewPoint a temperature and state_on a 0/1 series
-# wherever units matter -- most of all in the plots that group by unit.
-DERIVED_UNITS = {
-    "DewPoint": "C",
-    "AbsoluteHumidity": "g/m3",
-    "state_on": "0/1",
-}
-
-# A note appended to a field's label where the name alone invites a wrong
-# guess. state_on exists because "ON"/"OFF" is a string: InfluxDB cannot
-# integrate it, so recorder.py stores a 1.0/0.0 twin and "how many hours was
-# this plug on today" becomes an ordinary query. For an automation it is
-# redundant -- state == "ON" says the same thing more plainly -- so the label
-# says what it is rather than leaving two identical-looking choices.
-FIELD_NOTES = {
-    "state_on": "0/1 twin of state, for plotting",
-}
-
 # BOOL_LABELS / DEFAULT_BOOL_LABELS / bool_labels() are defined in schema.py
 # and re-exported here, since this is the module the UI asks about devices.
+# field_kind() comes from app.devices.fields and is re-exported for the same
+# reason.
 
 
 # ---------------------------------------------------------------------- #
 #  Device metadata derived from devices.json                             #
 # ---------------------------------------------------------------------- #
-def field_kind(unit):
-    """Map a devices.json unit string to a value kind."""
-    return _UNIT_KINDS.get(str(unit).strip().lower(), KIND_NUMBER)
-
-
 def field_catalog(device_config):
     """
     Build ``{device_key: {field_name: kind}}`` for the whole installation.
 
-    Includes the fields recorder.py derives but devices.json does not list, so
-    an automation can condition on DewPoint or on a plug's numeric state_on
-    twin exactly as it can on a raw reading.
+    Exactly what ``measurements`` lists: derived fields (DewPoint, ...) are
+    listed there too when they are wanted, and nothing is implied.
     """
     catalog = {}
     for node, cfg in (device_config or {}).items():
         measurements = cfg.get("measurements") or {}
-        fields = {name: field_kind(unit) for name, unit in measurements.items()}
-
-        lowered = {name.lower() for name in measurements}
-        if "temperature" in lowered and "humidity" in lowered:
-            for derived in _DERIVED_TEMP_HUMIDITY:
-                fields.setdefault(derived, KIND_NUMBER)
-        if "state" in lowered:
-            for derived in _DERIVED_SWITCH:
-                fields.setdefault(derived, KIND_NUMBER)
-
-        catalog[node] = fields
+        catalog[node] = {name: field_kind(unit) for name, unit in measurements.items()}
     return catalog
 
 
 def field_unit(device_cfg, field):
     """
-    The devices.json unit of a field, as written there ("C", "%RH", "mV"),
-    including the derived fields'. "" if unknown.
+    The devices.json unit of a field, as written there ("C", "%RH", "mV").
+    "" if unknown.
     """
     measurements = (device_cfg or {}).get("measurements") or {}
     if field in measurements:
         return measurements[field]
-    return DERIVED_UNITS.get(field, "")
+    lowered = str(field).lower()
+    for name, unit in measurements.items():
+        if name.lower() == lowered:
+            return unit
+    return ""
 
 
 def default_max_age(device_cfg, field, kind):
@@ -221,6 +180,8 @@ def format_value(device_config, node, field, value):
     kind = field_kind(unit) if unit else None
     if isinstance(value, bool):
         return bool_labels(cfg, field)[value]
+    if kind == KIND_ONOFF and isinstance(value, (int, float)) and value in (0, 1):
+        return "ON" if value else "OFF"
     if kind == KIND_NUMBER and isinstance(value, (int, float)):
         return f"{value:g} {display_unit(unit)}".strip()
     return str(value)
@@ -244,18 +205,15 @@ def selectable_fields(device_config, catalog=None, include_events=False):
             if kind == KIND_EVENT and not include_events:
                 continue
             label = f"{cfg.get('name', node)} · {field}"
-            note = FIELD_NOTES.get(field)
-            if note:
-                label = f"{label}  ({note})"
             out.append({
                 "device": node,
                 "field": field,
                 "kind": kind,
                 "label": label,
                 "role": cfg.get("role", "sensor"),
-                # True for a field recorder.py computes rather than one the
-                # device reports; devices.json does not list these.
-                "derived": field not in measurements,
+                # True for a field the interface computes rather than one the
+                # device reports (DewPoint, AbsoluteHumidity).
+                "derived": is_derived(field),
             })
     out.sort(key=lambda item: (item["label"].lower(), item["field"].lower()))
     return out
@@ -286,6 +244,8 @@ class WorldState:
                  fallback_reader=None):
         self.device_config = device_config or {}
         self.zigbee_client = zigbee_client
+        # Translators for the Zigbee cache (native payload -> record).
+        self._interfaces = {}
         self.fallback_reader = fallback_reader
         self.catalog = field_catalog(self.device_config)
         try:
@@ -326,15 +286,15 @@ class WorldState:
         """
         Resolve one field to (value, timestamp) from the best available source.
 
-        Zigbee first (fresher, no queue in between), then the local cache,
-        which is also where the derived fields live. Field names are matched
+        Zigbee first (fresher, no queue in between), read through the device's
+        interface, then the local cache. Field names are matched
         case-insensitively because BLE uses 'Temperature' and Zigbee 'battery'.
         """
         cfg = self.device_config.get(node) or {}
         if self.zigbee_client is not None and cfg.get("type") == "zigbee":
             state = self.zigbee_client.get_state(node)
             if state:
-                hit = _get_ci(state, field)
+                hit = _get_ci(self._translate(node, cfg, state), field)
                 if hit is not None:
                     return hit[1], self.zigbee_client.get_state_time(node)
 
@@ -352,6 +312,13 @@ class WorldState:
             except Exception as e:
                 logger.debug(f"fallback reader failed for {node}.{field}: {e}")
         return None, None
+
+    def _translate(self, node, cfg, raw):
+        """A native payload as the device's interface records it."""
+        if node not in self._interfaces:
+            self._interfaces[node] = build_device(node, cfg)
+        interface = self._interfaces[node]
+        return interface.to_record(raw) if interface is not None else dict(raw)
 
     def max_age_for(self, node, field):
         cfg = self.device_config.get(node) or {}

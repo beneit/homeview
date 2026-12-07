@@ -71,7 +71,7 @@ length zero or one; the format already allows more.
       "min_interval_sec": 0,
       "trigger":    { "kind": "time_of_day", "at": "11:00", "days": ["mon", "sat"] },
       "conditions": [ { "kind": "device", "device": "plug_1",
-                        "field": "state", "op": "==", "value": "ON" } ],
+                        "field": "state_on", "op": "==", "value": 1 } ],
       "actions":    [ { "target": "plug_2", "command": "on" } ]
     }
   ]
@@ -171,32 +171,31 @@ one automation can drive several actuators:
 ]
 ```
 
-`command` is `on`, `off` or `toggle`. Use `payload` for anything else
-Zigbee2MQTT accepts. Targets must be Zigbee devices in `devices.json`.
+`command` is `on`, `off` or `toggle`; it goes through the target's device
+interface (`app/devices/`), which refuses what the device cannot do. Use
+`payload` for anything else Zigbee2MQTT accepts; it is sent as it is.
 
 ### Letter case does not matter
 
-`"ON"`, `"on"` and `"On"` are the same thing, on either side of a comparison
-and in a command. Values are normalised when the file is validated — switch
-values to `ON`/`OFF`, commands to lowercase — and string comparisons ignore
-case anyway, so a condition still matches whatever spelling Zigbee2MQTT
-happens to report. A `state` inside a raw `payload` is uppercased too, since
-that is the one key Zigbee2MQTT wants in a fixed spelling. Field names match
-case-insensitively as well, so `temperature` and `Temperature` both work.
+Commands are normalised to lowercase when the file is validated, and string
+comparisons ignore case. A switch value may be written `1`/`0`, `true`/`false`
+or `"ON"`/`"OFF"` in any case; it is stored as `1` or `0`. A `state` inside a
+raw `payload` is uppercased, since that is the one key Zigbee2MQTT wants in a
+fixed spelling. Field names match case-insensitively as well, so
+`temperature` and `Temperature` both work.
 
 ### Field names
 
-Any field a device lists under `measurements`, plus the ones `recorder.py`
-derives: `DewPoint` and `AbsoluteHumidity` on temperature+humidity sensors, and
-`state_on` on anything with a `state`. Field names match case-insensitively, so
-`temperature` and `Temperature` both work.
+Exactly the fields a device lists under `measurements` in `devices.json`,
+including derived ones such as `DewPoint` when they are listed there. Field
+names match case-insensitively, so `temperature` and `Temperature` both work.
 
-**`state_on` is not a second switch.** A plug reports `state` as the string
-`"ON"` or `"OFF"`, which InfluxDB cannot integrate, so `recorder.py` stores a
-`1.0`/`0.0` twin beside it — that is what makes "how many hours was this plug
-on today" an ordinary query. For an automation it says nothing `state` does
-not: use `state == "ON"`. The editor labels it accordingly so the two are not
-easy to confuse.
+**Switches are `state_on`.** A plug's on/off state is the field `state_on`,
+`1` for on and `0` for off (stored as 1.0/0.0, which is also what makes "how
+many hours was this plug on today" an ordinary query). The editor offers it as
+ON/OFF. There is no `state` field any more; an automation that still tests
+`state` is rejected with "does not report 'state'" until it is changed
+(`util/migrate_devices_config.py` does that).
 
 ### Which boolean means "open"?
 

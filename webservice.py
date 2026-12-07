@@ -14,8 +14,9 @@ from app.api import Services, register as register_api
 from app.automation.state import WorldState, cached_reader, field_catalog
 from app.automation.store import DEFAULT_PATH as AUTOMATIONS_PATH, AutomationStore
 from app.floorplan.store import DEFAULT_PATH as FLOORPLAN_PATH, FloorplanStore
+from app.devices import Devices
+from app.devices.zigbee.client import ZigbeeClient
 from app.util.influxdb import get_bucket_from_sensor, get_latest_reading
-from app.util.zigbee import ZigbeeClient
 
 
 LOG_LEVEL = os.environ.get('LOG_LEVEL', 'INFO').upper()
@@ -150,6 +151,12 @@ for node, cfg in ZIGBEE_CONFIG.items():
 zigbee_client.start()
 atexit.register(zigbee_client.stop)
 
+# The device interfaces: they read the Zigbee cache in the app's terms
+# ("state_on": 1.0, not "state": "ON") and carry out commands. The web service
+# does not start them -- recording is the recorder's job.
+DEVICES = Devices(DEVICE_CONFIG, zigbee_client=zigbee_client)
+DEVICES.log_errors()
+
 
 # ---------- LIVE VALUES FOR THE AUTOMATION EDITOR ----------
 # The recorder's WorldState is fed by its own writer task; the webservice has
@@ -209,6 +216,7 @@ SERVICES = Services(
     influx_client=client,
     influx_org=INFLUX_ORG,
     zigbee_client=zigbee_client,
+    devices=DEVICES,
     world=WORLD,
     automation_store=AUTOMATION_STORE,
     floorplan_store=FLOORPLAN_STORE,

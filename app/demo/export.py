@@ -22,8 +22,10 @@ What it does (see designs/frontend-port-design.md, "Export"):
 5. Write the replay data: per node and day of the loop, every message at its
    own resolution (``data/track/<node>/<day>.json``), and per sensor a
    15-minute average over the whole loop (``data/coarse/<node>.json``).
-   Derived fields (DewPoint, AbsoluteHumidity, state_on) are computed here
-   with the recorder's own functions.
+   ``data/raw/`` holds what the devices sent (native payloads, "state": "ON");
+   every message goes through the device's interface (app/devices/), as in
+   the recorder, so the replay holds the records the database would hold:
+   ``state_on``, and the derived fields the config lists (DewPoint, ...).
 6. Write the baked decisions (``data/world.json``): per field its unit, its
    kind, how its value is written, when it goes stale; which boolean of a
    contact sensor means "open"; which plugs the floorplan may switch.
@@ -63,13 +65,12 @@ from app.automation.schema import bool_labels, display_unit  # noqa: E402
 from app.automation.state import (  # noqa: E402
     KIND_BOOL, KIND_NUMBER, KIND_ONOFF, WorldState, field_catalog, field_unit,
 )
+from app.devices import build as build_device  # noqa: E402
+from app.devices.derive import is_derived  # noqa: E402
 from app.automation.store import AutomationStore  # noqa: E402
 from app.floorplan import live as floorplan_live  # noqa: E402
 from app.floorplan import schema as floorplan_schema  # noqa: E402
 from app.floorplan.store import FloorplanStore  # noqa: E402
-from app.util.physics import (  # noqa: E402
-    calculate_absolute_humidity, calculate_dew_point,
-)
 
 logger = logging.getLogger("export")
 
@@ -277,75 +278,55 @@ def ensure_raw(demo):
         raise ExportError("generate.py ran but wrote no data")
 
 
-def _parse_value(text, kind):
+
+def _parse_native(text):
+    """A value of data/raw/ as the device sent it: number, boolean or text."""
     if text is None or (isinstance(text, float) and math.isnan(text)):
         return None
     text = str(text).strip()
-    if kind == KIND_BOOL:
-        low = text.lower()
-        if low in ("true", "1"):
-            return True
-        if low in ("false", "0"):
-            return False
-        return None
-    if kind == KIND_ONOFF:
-        return text.upper()
-    if kind == KIND_NUMBER:
-        try:
-            return float(text)
-        except ValueError:
-            return None
-    return text
+    low = text.lower()
+    if low in ("true", "false"):
+        return low == "true"
+    try:
+        return float(text)
+    except ValueError:
+        return text
 
 
 def load_node(demo, node, path):
     """
-    One node's messages inside the loop, as a wide table: one row per
-    message time (seconds from the loop start), one column per field, with
-    the derived fields the recorder adds.
+    One node's records inside the loop, as a wide table: one row per
+    message time (seconds from the loop start), one column per recorded
+    field. Each message is what the device sent; it goes through the
+    device's interface exactly as in the recorder (translation, the
+    measurements filter, the derived fields).
     """
     cfg = demo.devices[node]
-    measurements = cfg.get("measurements") or {}
-    canonical = {name.lower(): name for name in measurements}
-    kinds = demo.catalog[node]
+    device = build_device(node, cfg)
+    if device is None:
+        raise ExportError(f"{node}: no device interface for type {cfg.get('type')!r}")
 
     df = pd.read_csv(path, dtype={"time": str, "field": str, "value": str})
     df["t"] = (pd.to_datetime(df["time"], utc=True) - demo.loop_start).dt.total_seconds()
     df = df[(df["t"] >= 0) & (df["t"] < demo.loop_sec)]
-    # The recorder drops fields the device does not list; so does the export.
-    df["field"] = df["field"].map(lambda f: canonical.get(str(f).lower()))
-    df = df.dropna(subset=["field"])
     df["t"] = df["t"].round().astype(int)
 
-    columns = {}
-    for field, sub in df.groupby("field"):
-        kind = kinds.get(field, KIND_NUMBER)
-        values = [_parse_value(v, kind) for v in sub["value"]]
-        series = pd.Series(values, index=sub["t"].values, dtype=object)
-        columns[field] = series[~series.index.duplicated(keep="last")]
-    if not columns:
+    messages = {}                                   # t -> native payload
+    for t, field, value in zip(df["t"], df["field"], df["value"]):
+        messages.setdefault(int(t), {})[str(field)] = _parse_native(value)
+    rows = {}
+    for t in sorted(messages):
+        record = device.to_record(messages[t])
+        if record:
+            rows[t] = record
+    if not rows:
         return pd.DataFrame()
-    wide = pd.DataFrame(columns).sort_index()
+    wide = pd.DataFrame.from_dict(rows, orient="index").sort_index()
     wide = wide.astype(object).where(pd.notna(wide), None)
-
-    # Derived fields, exactly as recorder.py adds them.
-    lowered = set(canonical)
-    if "temperature" in lowered and "humidity" in lowered:
-        t_col, h_col = canonical["temperature"], canonical["humidity"]
-        dew, absolute = [], []
-        for temp, hum in zip(wide.get(t_col, []), wide.get(h_col, [])):
-            if isinstance(temp, float) and isinstance(hum, float) and hum > 0:
-                dew.append(round(calculate_dew_point(temp, hum), DERIVED_DIGITS))
-                absolute.append(round(calculate_absolute_humidity(temp, hum), DERIVED_DIGITS))
-            else:
-                dew.append(None)
-                absolute.append(None)
-        if t_col in wide and h_col in wide:
-            wide["DewPoint"] = dew
-            wide["AbsoluteHumidity"] = absolute
-    if "state" in lowered and canonical["state"] in wide:
-        wide["state_on"] = [None if not isinstance(s, str) else (1.0 if s.upper() == "ON" else 0.0)
-                            for s in wide[canonical["state"]]]
+    for field in wide.columns:
+        if is_derived(field):
+            wide[field] = [None if v is None else round(float(v), DERIVED_DIGITS)
+                           for v in wide[field]]
     return wide
 
 
@@ -409,7 +390,7 @@ def write_coarse(demo, node, wide, out):
     fields = {}
     bins = (wide.index.to_numpy() // COARSE_STEP).astype(int)
     for field in wide.columns:
-        if kinds.get(field, KIND_NUMBER) != KIND_NUMBER and field not in ("state_on",):
+        if kinds.get(field, KIND_NUMBER) not in (KIND_NUMBER, KIND_ONOFF):
             continue
         values = pd.to_numeric(wide[field], errors="coerce")
         if values.notna().sum() == 0:
@@ -429,14 +410,16 @@ def switch_history(demo, node, wide):
     """
     The plug's state *changes* inside the loop, ``[[t, "ON"], ...]``, and its
     typical power and current while on (what a simulated switch-on shows).
+    "ON"/"OFF" is the browser simulation's own vocabulary (js/demo/), made
+    from ``state_on`` here.
 
     Changes rather than every report, because a simulated click must hold
     until the replayed plug actually changes -- not until its next heartbeat
     repeats the old state.
     """
-    if "state" not in wide:
+    if "state_on" not in wide:
         return None
-    states = wide["state"].dropna()
+    states = wide["state_on"].dropna().map(lambda v: "ON" if v == 1 else "OFF")
     changes = []
     previous = states.iloc[-1] if len(states) else None    # the loop wraps
     for t, state in states.items():
@@ -447,7 +430,7 @@ def switch_history(demo, node, wide):
         changes.append([int(states.index[0]), states.iloc[0]])
 
     typical = {}
-    on = wide[wide["state"] == "ON"]
+    on = wide[wide["state_on"] == 1]
     for field in ("power", "current"):
         if field in on:
             values = pd.to_numeric(on[field], errors="coerce").dropna()
@@ -504,7 +487,7 @@ def bake_world(demo, world, decimals, coarse_fields, switches):
             if kind == KIND_BOOL:
                 labels = bool_labels(cfg, field)
                 entry["labels"] = {"true": labels[True], "false": labels[False]}
-            if kind == KIND_NUMBER:
+            if kind in (KIND_NUMBER, KIND_ONOFF):
                 entry["decimals"] = decimals.get((node, field), 2)
             fields[field] = entry
         devices[node] = {

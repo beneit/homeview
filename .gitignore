@@ -13,3 +13,4 @@ static/widgets/floorplan.svg
 designs/
 logs/
 site/
+config/*.bak

@@ -112,7 +112,7 @@ DAYS = ("mon", "tue", "wed", "thu", "fri", "sat", "sun")
 
 
 def saturation_density(temp_c):
-    """Water vapour at 100 % RH, g/m^3 (same formula as app/util/physics.py)."""
+    """Water vapour at 100 % RH, g/m^3 (same formula as app/devices/derive.py)."""
     p = 6.112 * math.exp((17.62 * temp_c) / (243.12 + temp_c))
     return 216.7 * p / (273.15 + temp_c)
 
@@ -830,6 +830,10 @@ class Simulation:
                 return datetime.fromtimestamp(sim.t, self.tz)
 
         self.world = SimWorld(self.m.devices, None, self.m.cfg.get("timezone", "UTC"))
+        # What the recorder does with a message: the device's interface turns
+        # the native payload into the record the world state gets.
+        from app.devices import build as build_device
+        self.interfaces = {node: build_device(node, cfg) for node, cfg in self.m.devices.items()}
         self.status = SimStatus(self)
         self.engine = AutomationEngine(
             self.world, self._dispatch, path=str(Path(demo_dir) / "config" / "automations.json"),
@@ -857,11 +861,15 @@ class Simulation:
         return any(a <= t < b for a, b in self.m.outages.get(node, ()))
 
     def _report(self, node, t, fields):
-        fields = {k: v for k, v in fields.items() if k in self.m.devices[node]["measurements"]}
+        """One message as the device sends it (native: "state": "ON"). data/raw/
+        keeps it as sent; the world state gets the interface's record."""
         if not fields or self._silent(node, t):
             return
         self.simtime.now = max(self.simtime.now, t)
-        self.world.update(node, fields, timestamp=t)
+        interface = self.interfaces.get(node)
+        record = interface.to_record(fields) if interface is not None else fields
+        if record:
+            self.world.update(node, record, timestamp=t)
         self.out.write(node, t, fields)
 
     def _weeks(self, t):

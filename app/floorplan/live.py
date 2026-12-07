@@ -149,7 +149,7 @@ def switch_state(world, device_config, bind):
     normalised = coerce_onoff(reading.value)
     if normalised is None:
         return SWITCH_UNKNOWN, age
-    return (SWITCH_ON if normalised == "ON" else SWITCH_OFF), age
+    return (SWITCH_ON if normalised == 1 else SWITCH_OFF), age
 
 
 # ---------------------------------------------------------------------- #

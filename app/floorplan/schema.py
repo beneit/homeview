@@ -96,7 +96,7 @@ DEFAULT_OPENING_FILL = "#efe9df"  # pale floor
 DEFAULT_WALL_STROKE = "#535e51"   # dark olive wall
 DEFAULT_STALE_AFTER = 300.0      # s; an upper bound on top of per-device rules
 DEFAULT_LABEL_SIZE = 18.0        # cm
-DEFAULT_SWITCH_FIELD = "state"
+DEFAULT_SWITCH_FIELD = "state_on"
 
 # An opening narrower than this is a mistake, not a configuration: the jamb
 # caps alone would be wider than the hole.

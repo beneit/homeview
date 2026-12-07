@@ -43,7 +43,7 @@ const round = (value, digits) => {
 /**
  * Read fields of one node at ctx.now, as WorldState.read does:
  * {field: {value, time, status, age}}. Simulated switches replace the
- * replayed state of a plug (and its power, current and state_on); effects
+ * replayed state of a plug (its state_on, power and current); effects
  * are added to the values they touch.
  *
  * @param {Object} [limits]  {field: seconds|null} to override the stale limit
@@ -57,7 +57,7 @@ async function readNode(ctx, node, fields, limits = {}) {
   }
   const values = await replay.latest(node, fields, ctx.now);
 
-  if (device.fields.state && device.role === "actuator") {
+  if (device.fields.state_on && device.role === "actuator") {
     const held = await simulate.switchState(node, ctx.now);
     if (held && held.simulated) {
       const typical = (ctx.w.actuators.switches[node] || {}).typical || {};
@@ -68,7 +68,6 @@ async function readNode(ctx, node, fields, limits = {}) {
         const before = values[field];
         values[field] = { value, time: Math.max(held.time, before ? before.time : 0) };
       };
-      set("state", held.state);
       set("state_on", held.state === "ON" ? 1 : 0);
       for (const field of ["power", "current"]) {
         const now = values[field] ? values[field].value : 0;
@@ -116,6 +115,7 @@ function g(value) {
 function formatValue(spec, value) {
   if (value === null || value === undefined) return "—";
   if (typeof value === "boolean") return spec && spec.labels ? spec.labels[String(value)] : String(value);
+  if (spec && spec.kind === "onoff" && (value === 1 || value === 0)) return value ? "ON" : "OFF";
   if (spec && spec.kind === "number" && typeof value === "number") return `${g(value)} ${spec.unit || ""}`.trim();
   return String(value);
 }
@@ -231,9 +231,9 @@ async function actuatorEntry(ctx, node) {
   const online = lastSeen === null ? null : (ctx.now - lastSeen) / 1000 < ctx.w.actuators.stale_after_sec;
   let state = "unknown";
   if (online === false) state = "offline";
-  else if (readings.state && readings.state.value !== null) {
-    const raw = String(readings.state.value).toUpperCase();
-    state = raw === "ON" ? "on" : raw === "OFF" ? "off" : "unknown";
+  else if (readings.state_on && readings.state_on.value !== null) {
+    const v = readings.state_on.value;
+    state = v === 1 ? "on" : v === 0 ? "off" : "unknown";
   }
   const telemetry = [];
   for (const [field, fmt] of TELEMETRY) {
@@ -243,7 +243,11 @@ async function actuatorEntry(ctx, node) {
   const snapshot = {};
   for (const [field, r] of Object.entries(readings)) if (r.value !== null) snapshot[field] = r.value;
   return {
-    entry: { node, name: device.name, switch: state, telemetry, last_seen: lastSeen === null ? null : lastSeen / 1000 },
+    entry: {
+      node, name: device.name, switch: state, telemetry, last_seen: lastSeen === null ? null : lastSeen / 1000,
+      reachable: online !== false,
+      capabilities: device.fields.state_on ? { state_on: { kind: "onoff" } } : {},
+    },
     raw: { node, name: device.name, role: device.role, online, last_seen: lastSeen === null ? null : lastSeen / 1000, state: snapshot },
   };
 }
@@ -348,8 +352,9 @@ export async function floorplan() {
       let state = "unknown";
       if (r.status === OFFLINE) state = "offline";
       else if (r.status !== UNKNOWN) {
-        const v = typeof r.value === "boolean" ? (r.value ? "ON" : "OFF") : String(r.value).toUpperCase();
-        state = v === "ON" ? "on" : v === "OFF" ? "off" : "unknown";
+        // state_on is 1/0 (app/floorplan/live.switch_state).
+        const v = typeof r.value === "boolean" ? (r.value ? 1 : 0) : Number(r.value);
+        state = v === 1 ? "on" : v === 0 ? "off" : "unknown";
       }
       element.state = state;
       element.age = age(r);

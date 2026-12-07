@@ -1,5 +1,15 @@
+"""
+The nRF52 BLE climate nodes: decoding their advertisement, and the interface.
+
+Each node broadcasts 9 bytes of manufacturer data (id 0x9999) every few
+seconds; :mod:`app.devices.ble.scanner` receives them and hands the decoded
+dict to the node's :class:`NrfSensor`.
+"""
+
 import struct
 import logging
+
+from app.devices.base import Device
 
 
 MANUFACTURER_ID = 0x9999
@@ -40,3 +50,19 @@ def decode_ble_data(data):
     
             except struct.error:
                 logging.error(f"Error unpacking data: {raw_data.hex()}")
+
+
+class NrfSensor(Device):
+    """An nRF52 climate node. Reports Temperature, Humidity and Battery (raw
+    12-bit ADC). DewPoint and AbsoluteHumidity are computed when listed."""
+
+    REPORTS = ("Temperature", "Humidity", "Battery", "sensor_ok", "batt_ok", "device_id")
+
+    def reports(self):
+        return self.REPORTS
+
+    def config_errors(self):
+        errors = super().config_errors()
+        if self.cfg.get("id") is None:
+            errors.append("has no \"id\" (the node number it broadcasts)")
+        return errors

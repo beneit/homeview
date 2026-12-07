@@ -8,6 +8,8 @@
     "measurements": {
       "Temperature": "C",
       "Humidity": "%RH",
+      "DewPoint": "C",
+      "AbsoluteHumidity": "g/m3",
       "Battery": "12BitADC"
     }
   },
@@ -20,6 +22,8 @@
     "measurements": {
       "Temperature": "C",
       "Humidity": "%RH",
+      "DewPoint": "C",
+      "AbsoluteHumidity": "g/m3",
       "Battery": "12BitADC"
     }
   },
@@ -111,7 +115,7 @@
     "id": "0xbe61d81ffaca26c1",
     "enabled": true,
     "measurements": {
-      "state": "onoff",
+      "state_on": "onoff",
       "power": "W",
       "current": "A",
       "voltage": "V",
@@ -127,7 +131,7 @@
     "id": "0xd635de5b201b7a25",
     "enabled": true,
     "measurements": {
-      "state": "onoff",
+      "state_on": "onoff",
       "power": "W",
       "current": "A",
       "voltage": "V",
@@ -143,7 +147,7 @@
     "id": "0x126a1ebbdf6439e4",
     "enabled": true,
     "measurements": {
-      "state": "onoff",
+      "state_on": "onoff",
       "power": "W",
       "current": "A",
       "voltage": "V",
@@ -159,7 +163,7 @@
     "id": "0x47fcad580aae5b55",
     "enabled": true,
     "measurements": {
-      "state": "onoff",
+      "state_on": "onoff",
       "power": "W",
       "current": "A",
       "voltage": "V",
@@ -175,7 +179,7 @@
     "id": "0xcb9f778b5c40cd76",
     "enabled": true,
     "measurements": {
-      "state": "onoff",
+      "state_on": "onoff",
       "power": "W",
       "current": "A",
       "voltage": "V",
@@ -191,7 +195,7 @@
     "id": "0xa2772bec6c971462",
     "enabled": true,
     "measurements": {
-      "state": "onoff",
+      "state_on": "onoff",
       "power": "W",
       "current": "A",
       "voltage": "V",
@@ -208,6 +212,8 @@
     "measurements": {
       "Temperature": "C",
       "Humidity": "%RH",
+      "DewPoint": "C",
+      "AbsoluteHumidity": "g/m3",
       "Battery": "12BitADC"
     }
   },
@@ -257,7 +263,7 @@
     "id": "0x73607a04782fb9a3",
     "enabled": true,
     "measurements": {
-      "state": "onoff",
+      "state_on": "onoff",
       "power": "W",
       "current": "A",
       "voltage": "V",
@@ -273,7 +279,7 @@
     "id": "0x30177978179d99e0",
     "enabled": true,
     "measurements": {
-      "state": "onoff",
+      "state_on": "onoff",
       "power": "W",
       "current": "A",
       "voltage": "V",
@@ -289,7 +295,7 @@
     "id": "0xa51dc88efc28a699",
     "enabled": true,
     "measurements": {
-      "state": "onoff",
+      "state_on": "onoff",
       "power": "W",
       "current": "A",
       "voltage": "V",
@@ -305,7 +311,7 @@
     "id": "0x498422360b32bc78",
     "enabled": true,
     "measurements": {
-      "state": "onoff",
+      "state_on": "onoff",
       "power": "W",
       "current": "A",
       "voltage": "V",
@@ -321,7 +327,7 @@
     "id": "0x845784f6ea54072a",
     "enabled": true,
     "measurements": {
-      "state": "onoff",
+      "state_on": "onoff",
       "power": "W",
       "current": "A",
       "voltage": "V",
@@ -337,7 +343,7 @@
     "id": "0x5e7d3e4df89a7f62",
     "enabled": true,
     "measurements": {
-      "state": "onoff",
+      "state_on": "onoff",
       "power": "W",
       "current": "A",
       "voltage": "V",
@@ -353,7 +359,7 @@
     "id": "0x6a64261bfdc4d56b",
     "enabled": true,
     "measurements": {
-      "state": "onoff",
+      "state_on": "onoff",
       "power": "W",
       "current": "A",
       "voltage": "V",
@@ -370,6 +376,8 @@
     "measurements": {
       "Temperature": "C",
       "Humidity": "%RH",
+      "DewPoint": "C",
+      "AbsoluteHumidity": "g/m3",
       "Battery": "12BitADC"
     }
   },
@@ -397,7 +405,7 @@
     "id": "0x5e6e76df9b924a19",
     "enabled": true,
     "measurements": {
-      "state": "onoff",
+      "state_on": "onoff",
       "power": "W",
       "current": "A",
       "voltage": "V",
@@ -414,6 +422,8 @@
     "measurements": {
       "Temperature": "C",
       "Humidity": "%RH",
+      "DewPoint": "C",
+      "AbsoluteHumidity": "g/m3",
       "Battery": "12BitADC"
     }
   },
@@ -457,7 +467,7 @@
     "id": "0x258868b42d8ecbb2",
     "enabled": true,
     "measurements": {
-      "state": "onoff",
+      "state_on": "onoff",
       "power": "W",
       "current": "A",
       "voltage": "V",
@@ -473,7 +483,7 @@
     "id": "0xf26d7ecae8f42a11",
     "enabled": true,
     "measurements": {
-      "state": "onoff",
+      "state_on": "onoff",
       "power": "W",
       "current": "A",
       "voltage": "V",
@@ -489,7 +499,7 @@
     "id": "0x02c3f5d19a3ca8e8",
     "enabled": true,
     "measurements": {
-      "state": "onoff",
+      "state_on": "onoff",
       "power": "W",
       "current": "A",
       "voltage": "V",
@@ -506,6 +516,8 @@
     "measurements": {
       "Temperature": "C",
       "Humidity": "%RH",
+      "DewPoint": "C",
+      "AbsoluteHumidity": "g/m3",
       "Battery": "12BitADC"
     }
   },
@@ -549,7 +561,7 @@
     "id": "0xeb375a674feb12cc",
     "enabled": true,
     "measurements": {
-      "state": "onoff",
+      "state_on": "onoff",
       "power": "W",
       "current": "A",
       "voltage": "V",

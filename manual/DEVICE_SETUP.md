@@ -79,6 +79,25 @@ sudo systemctl restart sensor-recorder sensor-dashboard
 `config/sensors.json` on the Pi is ignored from here on and can be deleted once
 the new config works.
 
+### Upgrading to the device interfaces (December 2026)
+
+`measurements` now says what to record in the app's terms (section 4), so two
+things in an existing config change: a switch records `state_on` instead of
+`state`, and DewPoint/AbsoluteHumidity are listed where you want them instead
+of being added automatically. Automations and floorplan switches that refer to
+a plug's `state` move to `state_on` (1 = on, 0 = off). One script does all of
+it, on each machine that has a `config/` (the Pi has its own):
+
+```bash
+python3 util/migrate_devices_config.py            # shows what would change
+python3 util/migrate_devices_config.py --write    # changes it, keeps .bak copies
+```
+
+Until it has run, the recorder logs an error for every plug that still lists
+`state`, and automations that test a plug's `state` are rejected (the rest
+run). Plug history continues without a break: `state_on` has been written as
+a 1.0/0.0 number all along; only the string `state` series stops.
+
 ---
 
 ## 2. Prerequisites (one time)
@@ -299,10 +318,81 @@ you must).
 | `role` | no | **Purpose**: `sensor` (default), `actuator`, `remote` |
 | `id` | yes | BLE node id (int) or Zigbee friendly name / IEEE address |
 | `enabled` | no | `false` hides the device from both services; defaults `true` |
-| `device_class` | no | Free-form label (`plug`, `contact`, `scene_switch`) for humans |
-| `measurements` | yes | `{field: unit}`; fields not listed are discarded. `{}` = record everything |
+| `device_class` | zigbee | What kind of Zigbee device: `plug`, `contact`, `scene_switch`. Picks the device's interface (below); anything else gets the generic Zigbee one |
+| `measurements` | yes | What to record: `{field: unit}` in the app's names and units (below). Must not be empty |
 | `read_interval_sec` | polled only | Poll period for `DHT11`-style pull sensors |
 | `actions` | remotes | Button-press → command mapping (section 5) |
+
+### `measurements`: what to record
+
+Each device kind has an interface in `app/devices/` that knows the device's
+own payloads and translates them. `measurements` says what you want from the
+device, in the app's terms:
+
+- **A listed field is recorded**, under the name and with the unit you give.
+  A field that is not listed is never recorded, even if the device sends it.
+- **A listed field the device does not report is computed**, if it can be:
+  `DewPoint` (C) and `AbsoluteHumidity` (g/m3) from Temperature and Humidity,
+  and Humidity from Temperature and AbsoluteHumidity. Nothing is computed that
+  is not listed.
+- **A listed field that is neither reported nor computable** is reported as a
+  config error when the recorder or the web service starts (with the device's
+  key). So is an empty `measurements`: list what you want.
+- **Switches record `state_on`** (unit `onoff`), stored as 1.0 / 0.0, never the
+  `"ON"`/`"OFF"` string. Automations test `state_on` (1 = on, 0 = off).
+
+The unit also says what kind of value a field is: `bool`, `onoff`, `event`
+(a remote's `action`), `string`; anything else is a number.
+
+What each kind of device can deliver:
+
+| `type` / `device_class` | Interface | Fields it reports |
+|---|---|---|
+| `BLE` | `app/devices/ble/nrf.py` | `Temperature`, `Humidity`, `Battery` (raw ADC) |
+| `DHT11` | `app/devices/dht.py` | `Temperature`, `Humidity` (recalibrated) |
+| `zigbee` / `plug` | `app/devices/zigbee/plug.py` | `state_on`, plus whatever the plug sends (`power`, `current`, `voltage`, `energy`, `linkquality`, ...) |
+| `zigbee` / `contact` | `app/devices/zigbee/contact.py` | whatever the sensor sends (`contact`, `battery`, ...) |
+| `zigbee` / `scene_switch` | `app/devices/zigbee/remote.py` | `action` (empty actions are dropped), `battery`, `linkquality` |
+
+For Zigbee devices the field names are the ones Zigbee2MQTT shows (step 5 of
+section 3), except `state`, which is `state_on`.
+
+### A BLE climate node
+
+```json
+"nRF52_3": {
+    "name": "Living Room",
+    "role": "sensor",
+    "type": "BLE",
+    "id": 3,
+    "read_interval_sec": 5,
+    "measurements": {
+        "Temperature": "C",
+        "Humidity": "%RH",
+        "DewPoint": "C",
+        "AbsoluteHumidity": "g/m3",
+        "Battery": "12BitADC"
+    }
+}
+```
+
+`id` is the node number the nRF52 broadcasts. `read_interval_sec` is how
+often it sends; it decides when a value counts as stale.
+
+### A DHT11 on the Pi's GPIO
+
+```json
+"dht11_hall": {
+    "name": "Hall",
+    "role": "sensor",
+    "type": "DHT11",
+    "id": "dht11_1",
+    "read_interval_sec": 10,
+    "measurements": {"Temperature": "C", "Humidity": "%RH", "DewPoint": "C"}
+}
+```
+
+Wired to GPIO 4 (`board.D4`). Polled every `read_interval_sec`.
 
 ### Why `type` and `role` are separate
 
@@ -344,7 +434,7 @@ future combination. Keeping them orthogonal means a Zigbee dimmer is
     "device_class": "plug",
     "id": "0x00124b00297a1f3e",
     "measurements": {
-        "state": "onoff",
+        "state_on": "onoff",
         "power": "W",
         "current": "A",
         "voltage": "V",
@@ -354,20 +444,18 @@ future combination. Keeping them orthogonal means a Zigbee dimmer is
 }
 ```
 
-The recorder additionally derives a numeric `state_on` field (1.0 / 0.0) from
-the `"ON"`/`"OFF"` string, so that "how many hours was this plug on last week"
-is an ordinary InfluxDB query. You do not list it in `measurements`; derived
-fields bypass the filter, the same way `DewPoint` does for the climate sensors.
+The plug sends `"state": "ON"`; the interface records it as `state_on` 1.0 /
+0.0, so that "how many hours was this plug on last week" is an ordinary
+InfluxDB query.
 
 > **A quirk worth knowing about.** The plugs report whole numbers as integers
 > (`"power": 0` when idle) and fractions as floats (`"power": 41.2` under load).
 > InfluxDB fixes a field's type on the first write and then drops — with a 422 —
 > every later point that disagrees, so an idle plug's first message would
-> otherwise cost you every real reading after it. `recorder.py` pins the
-> metering fields to float before they reach the queue; the list is
-> `ACTUATOR_FLOAT_FIELDS` near the top of the file. It applies to `role:
-> actuator` devices only, so nothing about the existing sensors changes. If a
-> future actuator shows the same habit, add its field names to that list.
+> otherwise cost you every real reading after it. The plug's interface pins the
+> metering fields to float; the list is `ACTUATOR_FLOAT_FIELDS` in
+> `app/devices/zigbee/plug.py`. It applies to `device_class: plug` only. If a
+> future device shows the same habit, its interface gets the same treatment.
 
 Be aware this makes the plugs the chattiest devices on the system: they report
 power changes continuously, so a plug under a varying load can write several
@@ -437,7 +525,12 @@ actuators:
 | `target` | One device key from `devices.json` |
 | `targets` | A list of device keys — same command to all of them |
 | `command` | `on`, `off`, or `toggle` |
-| `payload` | Raw Zigbee2MQTT payload, used instead of `command` |
+| `set` | A generic command, used instead of `command`: `{"state_on": 1}` |
+| `payload` | Raw Zigbee2MQTT payload, used instead of `command`, sent as it is |
+
+`command` and `set` go through the target's interface, which checks them
+against what the device can do (a sensor cannot be switched) and translates
+them into the device's own format.
 
 `payload` is the escape hatch for anything the three friendly commands don't
 cover, e.g. changing the plug's behaviour after a power cut:
@@ -602,7 +695,8 @@ influx query 'import "influxdata/influxdb/schema"
   schema.fieldKeys(bucket: "sensor_data_plug_1")'
 ```
 
-The fix is to add the offending field to `ACTUATOR_FLOAT_FIELDS` and then drop
+The fix is to add the offending field to `ACTUATOR_FLOAT_FIELDS`
+(`app/devices/zigbee/plug.py`) and then drop
 and recreate that plug's bucket, since an existing field's type cannot be
 changed in place.
 

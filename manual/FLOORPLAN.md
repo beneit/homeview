@@ -256,7 +256,7 @@ window reads backwards.
 | key | required | meaning |
 |---|---|---|
 | `at` | yes | centre of the icon |
-| `bind.node` | yes | an actuator in `devices.json`; `bind.field` defaults to `state` |
+| `bind.node` | yes | an actuator in `devices.json`; `bind.field` defaults to `state_on` |
 | `label` | no | defaults to the device's `name` |
 | `icon` | no | `plug` (default), `lamp`, `led`, `tv`, `fan`, `heater` |
 | `command` | no | `toggle` (default), `on` or `off` |
@@ -433,7 +433,7 @@ thing with every room filled in — start from that rather than from this.
       "label": "TV",
       "icon": "tv",
       "command": "toggle",
-      "bind": { "node": "plug_1", "field": "state" }
+      "bind": { "node": "plug_1", "field": "state_on" }
     }
   ]
 }

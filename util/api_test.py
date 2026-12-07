@@ -42,6 +42,7 @@ DEVICES = {
     "nRF52_3": {"name": "Living Room", "role": "sensor", "type": "BLE", "id": 3,
                 "read_interval_sec": 5, "bucket": "sensor_data_nRF52_3",
                 "measurements": {"Temperature": "C", "Humidity": "%",
+                                 "DewPoint": "C", "AbsoluteHumidity": "g/m3",
                                  "Battery": "12BitADC"}},
     "aqara_door_1": {"name": "Window", "role": "sensor", "type": "zigbee",
                      "device_class": "contact", "id": "0xdddd",
@@ -49,10 +50,10 @@ DEVICES = {
                      "measurements": {"contact": "bool", "battery": "%"}},
     "plug_1": {"name": "TV", "role": "actuator", "type": "zigbee",
                "device_class": "plug", "id": "0xaaaa",
-               "measurements": {"state": "onoff", "power": "W"}},
+               "measurements": {"state_on": "onoff", "power": "W", "linkquality": "lqi"}},
     "plug_2": {"name": "Corner Light", "role": "actuator", "type": "zigbee",
                "device_class": "plug", "id": "0xbbbb",
-               "measurements": {"state": "onoff", "power": "W"}},
+               "measurements": {"state_on": "onoff", "power": "W"}},
     "remote_1": {"name": "Remote", "role": "remote", "type": "zigbee",
                  "id": "0xcccc", "measurements": {"action": "event", "battery": "%"},
                  "actions": {"1_single": [{"target": "plug_1", "command": "toggle"}]}},
@@ -185,8 +186,8 @@ def automation(**overrides):
     base = {
         "id": "auto_one", "name": "Corner light at 11", "enabled": True,
         "trigger": {"kind": "time_of_day", "at": "11:00", "days": list(schema.ALL_DAYS)},
-        "conditions": [{"kind": "device", "device": "plug_1", "field": "state",
-                        "op": "==", "value": "ON"}],
+        "conditions": [{"kind": "device", "device": "plug_1", "field": "state_on",
+                        "op": "==", "value": 1}],
         "actions": [{"target": "plug_2", "command": "on"}],
         "min_interval_sec": 0, "notes": "",
     }
@@ -400,6 +401,16 @@ def test_actuators():
               r.status_code == 200 and zigbee.published[-1] == ("plug_1", {"state": "TOGGLE"}),
               (body, zigbee.published))
         check("the answer carries the echoed state", body["actuator"]["switch"] == "off", body)
+        check("an actuator lists what it can do",
+              "state_on" in body["actuator"]["capabilities"] and body["actuator"]["reachable"], body)
+
+        r = client.post("/api/actuators/set", json={"target": "plug_1", "set": {"state_on": 1}})
+        check("a generic command goes out through the interface",
+              r.status_code == 200 and zigbee.published[-1] == ("plug_1", {"state": "ON"}),
+              (r.get_json(), zigbee.published))
+        r = client.post("/api/actuators/set", json={"target": "plug_1", "set": {"brightness": 40}})
+        check("a generic command the device cannot do is refused", r.status_code == 400,
+              r.get_json())
 
         zigbee.connected = False
         r = client.post("/api/actuators/set", json={"target": "plug_1", "command": "on"})
@@ -508,14 +519,14 @@ def test_editor_catalog_and_preview():
         check("a threshold preview shows the value and where it is",
               "21.4 °C" in out["trigger"]["text"] and "below the threshold" in out["trigger"]["text"],
               out)
-        out = preview(condition={"kind": "device", "device": "plug_1", "field": "state",
-                                 "op": "==", "value": "ON"})
+        out = preview(condition={"kind": "device", "device": "plug_1", "field": "state_on",
+                                 "op": "==", "value": 1})
         check("a condition that holds says so, in green",
               out["condition"]["holds"] is True and out["condition"]["tone"] == "ok", out)
         out = preview(condition={"kind": "device", "device": "aqara_door_1", "field": "contact",
                                  "op": "==", "value": False})
         check("…and one that does not, too", out["condition"]["holds"] is False, out)
-        out = preview(condition={"kind": "device", "device": "plug_1", "field": "state",
+        out = preview(condition={"kind": "device", "device": "plug_1", "field": "state_on",
                                  "op": "==", "value": None})
         check("an incomplete condition just shows the reading",
               out["condition"]["text"].startswith("currently ON")

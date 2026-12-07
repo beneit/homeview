@@ -51,7 +51,10 @@ with no browser, broker or database.
 
 ## config/devices.json
 The single device inventory. `type` is the transport (`zigbee`, `BLE`, `DHT11`), `role` is the purpose
-(`sensor`, `actuator`, `remote`). See manual/DEVICE_SETUP.md for the full reference and pairing instructions.
+(`sensor`, `actuator`, `remote`), `measurements` what to record, in the app's names and units. Each kind of
+device has an interface in `app/devices/` that translates between its own payloads and the app (records in,
+commands out); `python3 util/devices_test.py` checks them with no hardware. See manual/DEVICE_SETUP.md for the
+full reference and pairing instructions, and designs/devices-design.md for the reasoning.
 
 ## demo/ - the static demo
 A made-up shop with its own devices, floorplan, automations and generated data, published as a static

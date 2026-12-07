@@ -80,10 +80,8 @@ def floorplan_set():
     if not svc.zigbee_ok():
         return fail("not connected to Zigbee2MQTT", 503, feature="zigbee")
 
-    from app.util.zigbee import dispatch_specs
-    sent = dispatch_specs(svc.zigbee_client, svc.device_config,
-                          [{"target": target, "command": command}],
-                          source="floorplan")
+    sent = svc.devices.dispatch([{"target": target, "command": command}],
+                                source="floorplan")
     if not sent:
         # The spec is valid, so this is the broker being unreachable rather
         # than a bad request. Saying so lets the renderer drop the pending ring

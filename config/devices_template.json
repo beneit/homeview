@@ -8,6 +8,8 @@
         "measurements": {
             "Temperature": "C",
             "Humidity": "%RH",
+            "DewPoint": "C",
+            "AbsoluteHumidity": "g/m3",
             "Battery": "12BitADC"
         }
     },
@@ -19,7 +21,9 @@
         "read_interval_sec": 10,
         "measurements": {
             "Temperature": "C",
-            "Humidity": "%RH"
+            "Humidity": "%RH",
+            "DewPoint": "C",
+            "AbsoluteHumidity": "g/m3"
         }
     },
     "contact_sensor_1": {
@@ -49,7 +53,7 @@
         "id": "REPLACE_WITH_IEEE_ADDRESS",
         "enabled": true,
         "measurements": {
-            "state": "onoff",
+            "state_on": "onoff",
             "power": "W",
             "current": "A",
             "voltage": "V",

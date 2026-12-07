@@ -20,7 +20,7 @@ Document format (config/automations.json)::
           "enabled": true,
           "trigger":    {"kind": "time_of_day", "at": "11:00", "days": [...]},
           "conditions": [{"kind": "device", "device": "plug_1",
-                          "field": "state", "op": "==", "value": "ON"}],
+                          "field": "state_on", "op": "==", "value": 1}],
           "actions":    [{"target": "plug_2", "command": "on"}],
           "min_interval_sec": 0,
           "notes": ""
@@ -37,8 +37,8 @@ Three shape decisions, each of which exists to avoid a future file migration:
 ``actions`` reuses the command-spec vocabulary of ``devices.json``
     the same ``{"target": ..., "command": ...}`` /
     ``{"targets": [...], "payload": {...}}`` forms that remote buttons use, so
-    :func:`app.util.zigbee.build_set_payload` and friends do the work and there
-    is only one such format in the project.
+    :mod:`app.devices.commands` does the work and there is only one such
+    format in the project.
 
 ``min_interval_sec`` is accepted but not yet enforced in the UI
     it is the hook for a per-automation cooldown. Validated now so that turning
@@ -52,11 +52,10 @@ to a file the user edits, and the config stays diffable.
 import re
 
 # Field value kinds. They decide which operators and which editor widget apply.
-KIND_NUMBER = "number"
-KIND_BOOL = "bool"
-KIND_ONOFF = "onoff"
-KIND_STRING = "string"
-KIND_EVENT = "event"
+# Defined with the devices (app/devices/fields.py), which produce the values.
+from app.devices.fields import (  # noqa: E402
+    KIND_BOOL, KIND_EVENT, KIND_NUMBER, KIND_ONOFF, KIND_STRING,
+)
 
 DISCRETE_KINDS = (KIND_BOOL, KIND_ONOFF, KIND_STRING, KIND_EVENT)
 
@@ -107,6 +106,7 @@ UNIT_QUANTITIES = {
     "lqi": "Link quality",
     "count": "Count",
     "0/1": "On/off",
+    "onoff": "On/off",
 }
 
 # device_class -> default labels for a boolean field. "false" on its own is
@@ -192,13 +192,19 @@ def is_number(value):
 
 
 def coerce_onoff(value):
-    """Normalise anything switch-like to the strings 'ON'/'OFF', else None."""
+    """
+    Normalise anything switch-like to 1 / 0 (how an on/off field is stored,
+    e.g. ``state_on``), else None. Accepts booleans, 0/1 and "ON"/"OFF".
+    """
     if isinstance(value, bool):
-        return "ON" if value else "OFF"
+        return 1 if value else 0
     if isinstance(value, str):
         text = value.strip().upper()
         if text in ("ON", "OFF"):
-            return text
+            return 1 if text == "ON" else 0
+        return None
+    if is_number(value) and value in (0, 1):
+        return int(value)
     return None
 
 
@@ -337,7 +343,7 @@ def _validate_value_for_kind(errs, value, kind, what):
     if kind == KIND_ONOFF:
         coerced = coerce_onoff(value)
         if coerced is None:
-            errs.add(f"{what} needs ON or OFF, got {value!r}")
+            errs.add(f"{what} needs 1 (on) or 0 (off), got {value!r}")
         return coerced
     if not isinstance(value, str):
         errs.add(f"{what} needs a text value, got {value!r}")
@@ -762,7 +768,9 @@ def _day_phrase(days):
     return " on " + ", ".join(d.capitalize() for d in days)
 
 
-def _value_phrase(value, unit="", labels=None):
+def _value_phrase(value, unit="", labels=None, onoff=False):
+    if onoff and coerce_onoff(value) is not None:
+        return "ON" if coerce_onoff(value) else "OFF"
     if isinstance(value, bool):
         return (labels or DEFAULT_BOOL_LABELS)[value]
     if is_number(value):
@@ -775,6 +783,13 @@ def _unit_of(device_config, device, field):
         return ""
     from app.automation.state import field_unit      # state imports this module
     return display_unit(field_unit(device_config.get(device) or {}, field))
+
+
+def _is_onoff(device_config, device, field):
+    if not device_config:
+        return False
+    from app.automation.state import field_unit      # state imports this module
+    return str(field_unit(device_config.get(device) or {}, field)).lower() == "onoff"
 
 
 def _labels_of(device_config, device, field=None):
@@ -800,10 +815,11 @@ def describe_trigger(trigger, device_config=None):
         where = _display(device_config, trigger.get("device"), trigger.get("field"))
         labels = _labels_of(device_config, trigger.get("device"),
                             trigger.get("field"))
-        to = _value_phrase(trigger.get("to"), labels=labels)
+        onoff = _is_onoff(device_config, trigger.get("device"), trigger.get("field"))
+        to = _value_phrase(trigger.get("to"), labels=labels, onoff=onoff)
         if trigger.get("from") is not None:
             return (f"When {where} goes "
-                    f"{_value_phrase(trigger['from'], labels=labels)} → {to}")
+                    f"{_value_phrase(trigger['from'], labels=labels, onoff=onoff)} → {to}")
         return f"When {where} becomes {to}"
     if kind == "threshold":
         where = _display(device_config, trigger.get("device"), trigger.get("field"))
@@ -825,7 +841,8 @@ def describe_condition(condition, device_config=None):
                 "<": "is below", ">=": "is at least", "<=": "is at most"}.get(op, op)
         labels = _labels_of(device_config, condition.get("device"),
                             condition.get("field"))
-        return f"{where} {word} {_value_phrase(condition.get('value'), unit, labels)}"
+        onoff = _is_onoff(device_config, condition.get("device"), condition.get("field"))
+        return f"{where} {word} {_value_phrase(condition.get('value'), unit, labels, onoff)}"
     if kind == "time_range":
         return f"time is between {condition.get('after')} and {condition.get('before')}"
     if kind == "weekday":

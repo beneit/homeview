@@ -130,7 +130,7 @@ def problems(status, store_errors=()):
     return lines
 
 
-def run_now(automation, zigbee_client, device_config=None):
+def run_now(automation, devices):
     """
     Fire an automation's actions, ignoring its trigger and condition.
 
@@ -142,17 +142,16 @@ def run_now(automation, zigbee_client, device_config=None):
     Returns:
         tuple: ``(ran, message)``.
     """
+    zigbee_client = devices.zigbee_client
     if zigbee_client is None:
         return False, "No Zigbee connection is configured."
     if not zigbee_client.connected:
         return False, "Not connected to Zigbee2MQTT — cannot send commands."
-    from app.util.zigbee import dispatch_specs
     actions = automation.get("actions") or []
-    described = schema.describe_actions(actions, device_config)
+    described = schema.describe_actions(actions, devices.config)
     try:
-        sent = dispatch_specs(zigbee_client, device_config or {}, actions,
-                              source=f"Run now: automation "
-                                     f"{automation.get('name')!r}")
+        sent = devices.dispatch(actions, source=f"Run now: automation "
+                                                f"{automation.get('name')!r}")
     except Exception as e:
         logger.error(f"Run now failed for {automation.get('id')}: {e}",
                      exc_info=True)
@@ -233,7 +232,7 @@ def run(auto_id):
     automation, error = _existing(svc, auto_id)
     if error:
         return error
-    ran, message = run_now(automation, svc.zigbee_client, svc.device_config)
+    ran, message = run_now(automation, svc.devices)
     if not ran:
         return fail(message, 502)
     return ok(message=message)
@@ -264,10 +263,10 @@ def move(auto_id):
 def value_options(device_config, device, field, kind):
     """
     The values a discrete field can take, as ``{label, value}`` with the
-    value as it is stored in the file (a real boolean, or "ON"/"OFF").
+    value as it is stored in the file (a real boolean, or 1/0 for on/off).
     """
     if kind == KIND_ONOFF:
-        return [{"label": "ON", "value": "ON"}, {"label": "OFF", "value": "OFF"}]
+        return [{"label": "ON", "value": 1}, {"label": "OFF", "value": 0}]
     if kind == KIND_BOOL:
         labels = bool_labels((device_config or {}).get(device) or {}, field)
         return [{"label": labels[True], "value": True},

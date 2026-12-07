@@ -19,42 +19,42 @@ what goes on top of it (`config/floorplan.json`) comes from the YAML.
 
 | Area | Node | Name | Kind | Measurements |
 |---|---|---|---|---|
-| Outside | `outside` | Outside | climate (BLE) | Temperature, Humidity, Battery |
-| Shop floor | `shop_floor` | Shop floor | climate (BLE) | Temperature, Humidity, Battery |
+| Outside | `outside` | Outside | climate (BLE) | Temperature, Humidity, DewPoint, AbsoluteHumidity, Battery |
+| Shop floor | `shop_floor` | Shop floor | climate (BLE) | Temperature, Humidity, DewPoint, AbsoluteHumidity, Battery |
 | Shop floor | `front_door` | Entrance | contact | contact, battery, linkquality, device_temperature, voltage, power_outage_count, trigger_count |
 | Shop floor | `shop_window_left` | Shop window left of the entrance | contact | contact, battery, linkquality, device_temperature, voltage, power_outage_count, trigger_count |
 | Shop floor | `shop_window_right` | Shop window right of the entrance | contact | contact, battery, linkquality, device_temperature, voltage, power_outage_count, trigger_count |
 | Shop floor | `shop_window_side` | Shop side window | contact | contact, battery, linkquality, device_temperature, voltage, power_outage_count, trigger_count |
 | Shop floor | `shop_hallway_door` | Shop to hallway door | contact | contact, battery, linkquality, device_temperature, voltage, power_outage_count, trigger_count |
-| Shop floor | `lamp_shop_1` | Shop lamp 1 | plug | state, power, current, voltage, energy, linkquality |
-| Shop floor | `lamp_shop_2` | Shop lamp 2 | plug | state, power, current, voltage, energy, linkquality |
-| Shop floor | `lamp_shop_3` | Shop lamp 3 | plug | state, power, current, voltage, energy, linkquality |
-| Shop floor | `lamp_shop_4` | Shop lamp 4 | plug | state, power, current, voltage, energy, linkquality |
-| Shop floor | `plug_counter` | Counter equipment | plug | state, power, current, voltage, energy, linkquality |
-| Shop floor | `heater_shop` | Shop heater | plug | state, power, current, voltage, energy, linkquality |
-| Storage room | `storage` | Storage room | climate (BLE) | Temperature, Humidity, Battery |
+| Shop floor | `lamp_shop_1` | Shop lamp 1 | plug | state_on, power, current, voltage, energy, linkquality |
+| Shop floor | `lamp_shop_2` | Shop lamp 2 | plug | state_on, power, current, voltage, energy, linkquality |
+| Shop floor | `lamp_shop_3` | Shop lamp 3 | plug | state_on, power, current, voltage, energy, linkquality |
+| Shop floor | `lamp_shop_4` | Shop lamp 4 | plug | state_on, power, current, voltage, energy, linkquality |
+| Shop floor | `plug_counter` | Counter equipment | plug | state_on, power, current, voltage, energy, linkquality |
+| Shop floor | `heater_shop` | Shop heater | plug | state_on, power, current, voltage, energy, linkquality |
+| Storage room | `storage` | Storage room | climate (BLE) | Temperature, Humidity, DewPoint, AbsoluteHumidity, Battery |
 | Storage room | `storage_door` | Storage room door | contact | contact, battery, linkquality, device_temperature, voltage, power_outage_count, trigger_count |
 | Storage room | `storage_window` | Storage room window | contact, inverted | contact, battery, linkquality, device_temperature, voltage, power_outage_count, trigger_count |
-| Storage room | `lamp_storage_1` | Storage lamp 1 | plug | state, power, current, voltage, energy, linkquality |
-| Storage room | `lamp_storage_2` | Storage lamp 2 | plug | state, power, current, voltage, energy, linkquality |
-| Storage room | `lamp_storage_3` | Storage lamp 3 | plug | state, power, current, voltage, energy, linkquality |
-| Storage room | `lamp_storage_4` | Storage lamp 4 | plug | state, power, current, voltage, energy, linkquality |
-| Storage room | `lamp_storage_5` | Storage lamp 5 | plug | state, power, current, voltage, energy, linkquality |
-| Storage room | `plug_dehumidifier` | Dehumidifier | plug | state, power, current, voltage, energy, linkquality |
-| Storage room | `heater_storage` | Storage room heater | plug | state, power, current, voltage, energy, linkquality |
-| Hallway | `hallway` | Hallway | climate (BLE) | Temperature, Humidity, Battery |
+| Storage room | `lamp_storage_1` | Storage lamp 1 | plug | state_on, power, current, voltage, energy, linkquality |
+| Storage room | `lamp_storage_2` | Storage lamp 2 | plug | state_on, power, current, voltage, energy, linkquality |
+| Storage room | `lamp_storage_3` | Storage lamp 3 | plug | state_on, power, current, voltage, energy, linkquality |
+| Storage room | `lamp_storage_4` | Storage lamp 4 | plug | state_on, power, current, voltage, energy, linkquality |
+| Storage room | `lamp_storage_5` | Storage lamp 5 | plug | state_on, power, current, voltage, energy, linkquality |
+| Storage room | `plug_dehumidifier` | Dehumidifier | plug | state_on, power, current, voltage, energy, linkquality |
+| Storage room | `heater_storage` | Storage room heater | plug | state_on, power, current, voltage, energy, linkquality |
+| Hallway | `hallway` | Hallway | climate (BLE) | Temperature, Humidity, DewPoint, AbsoluteHumidity, Battery |
 | Hallway | `back_door` | Back door | contact | contact, battery, linkquality, device_temperature, voltage, power_outage_count, trigger_count |
-| Hallway | `lamp_hallway` | Hallway lamp | plug | state, power, current, voltage, energy, linkquality |
-| Office | `office` | Office | climate (BLE) | Temperature, Humidity, Battery |
+| Hallway | `lamp_hallway` | Hallway lamp | plug | state_on, power, current, voltage, energy, linkquality |
+| Office | `office` | Office | climate (BLE) | Temperature, Humidity, DewPoint, AbsoluteHumidity, Battery |
 | Office | `office_door` | Office door | contact | contact, battery, linkquality, device_temperature, voltage, power_outage_count, trigger_count |
 | Office | `office_window` | Office window | contact | contact, battery, linkquality, device_temperature, voltage, power_outage_count, trigger_count |
-| Office | `lamp_office` | Office lamp | plug | state, power, current, voltage, energy, linkquality |
-| Office | `plug_computer` | Office computer | plug | state, power, current, voltage, energy, linkquality |
-| Office | `heater_office` | Office heater | plug | state, power, current, voltage, energy, linkquality |
-| Bathroom | `bathroom` | Bathroom | climate (BLE) | Temperature, Humidity, Battery |
+| Office | `lamp_office` | Office lamp | plug | state_on, power, current, voltage, energy, linkquality |
+| Office | `plug_computer` | Office computer | plug | state_on, power, current, voltage, energy, linkquality |
+| Office | `heater_office` | Office heater | plug | state_on, power, current, voltage, energy, linkquality |
+| Bathroom | `bathroom` | Bathroom | climate (BLE) | Temperature, Humidity, DewPoint, AbsoluteHumidity, Battery |
 | Bathroom | `bathroom_door` | Bathroom door | contact | contact, battery, linkquality, device_temperature, voltage, power_outage_count, trigger_count |
 | Bathroom | `bathroom_window` | Bathroom window | contact | contact, battery, linkquality, device_temperature, voltage, power_outage_count, trigger_count |
-| Bathroom | `heater_bathroom` | Bathroom heater | plug | state, power, current, voltage, energy, linkquality |
+| Bathroom | `heater_bathroom` | Bathroom heater | plug | state_on, power, current, voltage, energy, linkquality |
 
 ## Automations
 
@@ -69,7 +69,7 @@ what goes on top of it (`config/floorplan.json`) comes from the YAML.
 - **Warm up the shop before opening** (`shop_heat_morning`)  
   At 07:00 on Mon, Tue, Wed, Thu, Fri, Sat · if Shop floor Temperature is below 19.5 °C → Shop heater ON
 - **Shop heater on while open and cold** (`shop_heat_on`)  
-  When Shop floor Temperature falls below 19.5 °C · if Counter equipment state is ON → Shop heater ON
+  When Shop floor Temperature falls below 19.5 °C · if Counter equipment state_on is ON → Shop heater ON
 - **Shop heater off when warm** (`shop_heat_off`)  
   When Shop floor Temperature rises above 21.5 °C → Shop heater OFF
 - **Office computer on in the morning** (`office_start`)  
@@ -77,13 +77,13 @@ what goes on top of it (`config/floorplan.json`) comes from the YAML.
 - **Warm up the office** (`office_heat_morning`)  
   At 07:30 on Mon, Tue, Wed, Thu, Fri, Sat · if Office Temperature is below 20 °C → Office heater ON
 - **Office heater on while someone works there** (`office_heat_on`)  
-  When Office Temperature falls below 20 °C · if Office computer state is ON → Office heater ON
+  When Office Temperature falls below 20 °C · if Office computer state_on is ON → Office heater ON
 - **Office heater off when warm** (`office_heat_off`)  
   When Office Temperature rises above 22 °C → Office heater OFF
 - **Warm up the bathroom** (`bathroom_heat_morning`)  
   At 07:15 on Mon, Tue, Wed, Thu, Fri, Sat · if Bathroom Temperature is below 18 °C → Bathroom heater ON
 - **Bathroom heater on while the shop is open** (`bathroom_heat_on`)  
-  When Bathroom Temperature falls below 18 °C · if Counter equipment state is ON → Bathroom heater ON
+  When Bathroom Temperature falls below 18 °C · if Counter equipment state_on is ON → Bathroom heater ON
 - **Bathroom heater off when warm** (`bathroom_heat_off`)  
   When Bathroom Temperature rises above 21 °C → Bathroom heater OFF
 - **Storage lights on when someone goes in** (`storage_lights_on`)  

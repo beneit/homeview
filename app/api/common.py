@@ -68,6 +68,9 @@ class Services:
         influx_client: an ``InfluxDBClient``, or None.
         influx_org (str): the InfluxDB org.
         zigbee_client (ZigbeeClient): or None.
+        devices (app.devices.Devices): the device interfaces, for commands and
+            for reading the Zigbee cache in the app's terms. Built from
+            ``device_config`` and ``zigbee_client`` when not given.
         world (WorldState): live values for previews and the floorplan.
         automation_store (AutomationStore): config/automations.json.
         floorplan_store (FloorplanStore): config/floorplan.json.
@@ -79,14 +82,18 @@ class Services:
     """
 
     def __init__(self, *, dashboard_config, device_config, influx_client=None,
-                 influx_org=None, zigbee_client=None, world=None,
+                 influx_org=None, zigbee_client=None, devices=None, world=None,
                  automation_store=None, floorplan_store=None, catalog=None,
                  status_path=None, root=".", assets_dir="static/widgets"):
+        from app.devices import Devices
+
         self.dashboard_config = dashboard_config or {}
         self.device_config = device_config or {}
         self.influx_client = influx_client
         self.influx_org = influx_org
         self.zigbee_client = zigbee_client
+        self.devices = (devices if devices is not None
+                        else Devices(self.device_config, zigbee_client=zigbee_client))
         self.world = world
         self.automation_store = automation_store
         self.floorplan_store = floorplan_store

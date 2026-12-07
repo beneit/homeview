@@ -40,7 +40,7 @@ DEVICES = {
     },
     "plug_1": {
         "name": "TV", "role": "actuator", "type": "zigbee", "device_class": "plug",
-        "id": "0xaaaa", "measurements": {"state": "onoff", "power": "W"},
+        "id": "0xaaaa", "measurements": {"state_on": "onoff", "power": "W"},
     },
     # Mounted so that contact=true means open. This is the override case: the
     # Zigbee2MQTT convention is the other way round.
@@ -169,7 +169,7 @@ def test_bindings():
     element, errors = one([{"kind": "switch", "at": [10, 10],
                             "bind": {"node": "plug_1"}}])
     check("a switch defaults to the state field",
-          element is not None and element["bind"]["field"] == "state", errors)
+          element is not None and element["bind"]["field"] == "state_on", errors)
 
     element, errors = one([{"kind": "window", "at": [10, 10], "angle": 0,
                             "length": 100,
@@ -380,14 +380,13 @@ def test_switch_payload():
     check("a plug that has not reported is unknown",
           out["state"] == live.SWITCH_UNKNOWN, out["state"])
 
-    world.set("plug_1", "state", "ON")
+    world.set("plug_1", "state_on", 1.0)
     out = live.element_payload(element, world, DEVICES)
-    check("ON reads as on", out["state"] == live.SWITCH_ON, out["state"])
+    check("1 reads as on", out["state"] == live.SWITCH_ON, out["state"])
 
-    world.set("plug_1", "state", "off")
+    world.set("plug_1", "state_on", 0.0)
     out = live.element_payload(element, world, DEVICES)
-    check("case does not matter, as everywhere else",
-          out["state"] == live.SWITCH_OFF, out["state"])
+    check("0 reads as off", out["state"] == live.SWITCH_OFF, out["state"])
 
     check("only switch elements are commandable",
           schema.switch_targets(document([element])) == {"plug_1"})

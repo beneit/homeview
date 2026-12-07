@@ -76,7 +76,8 @@ export function unmount() {
 const DASHES = ["solid", "dash", "dot", "dashdot", "longdash", "longdashdot"];
 
 /**
- * Every numeric (device, field) of the installation, in the order api/config
+ * Every numeric (device, field) of the installation -- numbers, and on/off
+ * fields, which are stored as 1/0 -- in the order api/config
  * lists them, with the units it sends: `unit` as devices.json writes it (the
  * grouping key), `shown` as displayed, `quantity` what the unit measures.
  */
@@ -84,7 +85,7 @@ function plottable(devices) {
   const out = [];
   for (const [node, device] of Object.entries(devices || {})) {
     for (const [field, info] of Object.entries(device.fields || {})) {
-      if (info.kind !== "number") continue;
+      if (info.kind !== "number" && info.kind !== "onoff") continue;
       const unit = info.raw_unit || "";
       out.push({
         node,

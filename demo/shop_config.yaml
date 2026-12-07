@@ -627,7 +627,7 @@ automations:
     trigger: {kind: threshold, device: shop_floor, field: Temperature,
               direction: below, value: 19.5, hysteresis: 0.5}
     conditions:
-      - {kind: device, device: plug_counter, field: state, op: "==", value: ON}
+      - {kind: device, device: plug_counter, field: state_on, op: "==", value: 1}
     actions:
       - {target: heater_shop, command: on}
 
@@ -658,7 +658,7 @@ automations:
     trigger: {kind: threshold, device: office, field: Temperature,
               direction: below, value: 20, hysteresis: 1}
     conditions:
-      - {kind: device, device: plug_computer, field: state, op: "==", value: ON}
+      - {kind: device, device: plug_computer, field: state_on, op: "==", value: 1}
     actions:
       - {target: heater_office, command: on}
 
@@ -684,7 +684,7 @@ automations:
     trigger: {kind: threshold, device: bathroom, field: Temperature,
               direction: below, value: 18, hysteresis: 0.5}
     conditions:
-      - {kind: device, device: plug_counter, field: state, op: "==", value: ON}
+      - {kind: device, device: plug_counter, field: state_on, op: "==", value: 1}
     actions:
       - {target: heater_bathroom, command: on}
 
