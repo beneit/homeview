@@ -112,8 +112,10 @@ export async function mount(container, app) {
     if (!card) return;
     if (card.pill.dataset.busy !== "1") {
       ui.setPill(card.pill, entry.switch);
-      // An unreachable plug cannot be switched, whatever the capabilities say.
+      // An unreachable device cannot be switched, whatever the capabilities
+      // say; once it is back, the usual availability rule applies again.
       if (entry.switch === "offline") card.pill.disabled = true;
+      else ui.needs(card.pill, "actuatorSet", entry.feature || "zigbee");
     }
     ui.setText(card.meta, [...entry.telemetry, ui.ago(entry.last_seen)].join(" · "));
     if (entry.type === "tapo") updateBulb(card, entry);

@@ -56,7 +56,8 @@ def classify_error(e):
             return "unreachable"
     except ImportError:
         pass
-    if isinstance(e, (asyncio.TimeoutError, TimeoutError, OSError, ConnectionError)):
+    if isinstance(e, (asyncio.TimeoutError, TimeoutError, OSError, ConnectionError,
+                      asyncio.CancelledError)):
         return "unreachable"
     text = repr(e).lower()
     if any(word in text for word in ("timeout", "timed out", "unreachable", "connect",
@@ -111,6 +112,8 @@ class TapoBulb(Device):
         self.info = {}                  # rssi, firmware, settings: shown, not recorded
         self._last_persisted = None
         self._logged = set()
+        self._stopping = False
+        self._recheck_soon = False
 
     # ------------------------------------------------------------------ #
     #  Recording                                                         #
@@ -204,8 +207,10 @@ class TapoBulb(Device):
             return await self._connector(self.host, None)
         from kasa import Discover
         credentials = self._credentials()
-        dev = await Discover.discover_single(self.host, credentials=credentials,
-                                             discovery_timeout=self.TIMEOUT)
+        dev = await asyncio.wait_for(
+            Discover.discover_single(self.host, credentials=credentials,
+                                     discovery_timeout=self.TIMEOUT),
+            self.TIMEOUT * 2)
         try:
             await asyncio.wait_for(dev.update(), self.TIMEOUT)
         except Exception:
@@ -227,8 +232,8 @@ class TapoBulb(Device):
         dev, self.dev = self.dev, None
         if dev is not None:
             try:
-                await dev.disconnect()
-            except Exception:
+                await asyncio.wait_for(dev.disconnect(), self.TIMEOUT)
+            except (Exception, asyncio.CancelledError):
                 pass
 
     @staticmethod
@@ -258,10 +263,25 @@ class TapoBulb(Device):
             raw["hue"], raw["saturation"] = hsv[0], hsv[1]
         return raw
 
+    def _describe(self):
+        state = self.state or {}
+        bits = ["on" if state.get("is_on") else "off"]
+        if state.get("brightness") is not None:
+            bits.append(f"{state['brightness']} %")
+        if state.get("color_temp"):
+            bits.append(f"{state['color_temp']} K")
+        elif state.get("color_temp") is not None:
+            bits.append(f"hue {state.get('hue')} sat {state.get('saturation')}")
+        return ", ".join(bits)
+
     def _seen(self, dev):
         self.state = self._snapshot(dev)
         if self.reachable is False:
-            logger.info(f"Tapo '{self.node}' ({self.host}) is reachable again")
+            logger.info(f"Tapo '{self.node}' ({self.host}) is reachable again: {self._describe()}")
+            # A bulb that has just been powered at the wall may still be
+            # settling (power-on behaviour, the light it restores): look
+            # again soon instead of only at the next regular poll.
+            self._recheck_soon = True
         self.reachable = True
         self.unreachable_since = None
         self.updating_since = None
@@ -347,21 +367,34 @@ class TapoBulb(Device):
         self.reachable = False
         self.state = {"reachable": False}
 
+    async def _poll_once(self):
+        if self.dev is None:
+            await self._connect()
+        else:
+            await asyncio.wait_for(self.dev.update(), self.TIMEOUT)
+        self._seen(self.dev)
+
     async def refresh(self):
         """One poll: update the state and hand the record to the writer."""
         if self._lock is None:
             self._lock = asyncio.Lock()
         async with self._lock:
             try:
-                if self.dev is None:
-                    await self._connect()
-                else:
-                    await asyncio.wait_for(self.dev.update(), self.TIMEOUT)
-                self._seen(self.dev)
+                # One bound for the whole poll, reconnect included: a poll
+                # that hangs would freeze this bulb's state and its commands.
+                await asyncio.wait_for(self._poll_once(), self.TIMEOUT * 4)
+            except asyncio.CancelledError as e:
+                if self._stopping:
+                    raise
+                # Raised inside python-kasa (a dropped connection), not a
+                # stop: a failed poll like any other.
+                await self._failed(e)
             except Exception as e:
                 await self._failed(e)
             self.polled_at = time.time()
         self.emit(self.to_record(self.state))
+
+    RECHECK_AFTER_SEC = 3
 
     async def start(self):
         self.loop = asyncio.get_running_loop()
@@ -369,14 +402,24 @@ class TapoBulb(Device):
         self._task = asyncio.create_task(self._run(), name=f"poll {self.node}")
 
     async def _run(self):
-        while True:
+        while not self._stopping:
             try:
                 await self.refresh()
+            except asyncio.CancelledError:
+                if self._stopping:
+                    raise
+                logger.warning(f"Tapo '{self.node}': poll cancelled inside python-kasa; "
+                               f"carrying on")
             except Exception as e:      # never let one bulb end the loop
                 logger.error(f"Tapo '{self.node}': poll failed: {e!r}", exc_info=True)
-            await asyncio.sleep(self.interval)
+            if self._recheck_soon:
+                self._recheck_soon = False
+                await asyncio.sleep(self.RECHECK_AFTER_SEC)
+            else:
+                await asyncio.sleep(self.interval)
 
     async def stop(self):
+        self._stopping = True
         if self._task is not None:
             self._task.cancel()
         await self._drop()
@@ -479,37 +522,45 @@ class TapoBulb(Device):
             self._lock = asyncio.Lock()
         async with self._lock:
             try:
-                if self.dev is None:
-                    await self._connect()
-                dev = self.dev
-                light = self._light(dev)
-                on = cmd.get("state_on")
-                if on is not None:
-                    on = onoff_command_value(on)
-                    if on == "toggle":
-                        on = 0.0 if dev.is_on else 1.0
-                if "color_temp" in cmd:
-                    await light.set_color_temp(int(round(cmd["color_temp"])))
-                if "hue" in cmd or "saturation" in cmd:
-                    hsv = light.hsv
-                    await light.set_hsv(int(round(cmd.get("hue", hsv[0]))),
-                                        int(round(cmd.get("saturation", hsv[1]))),
-                                        int(round(cmd.get("brightness", light.brightness))))
-                elif "brightness" in cmd:
-                    await light.set_brightness(int(round(cmd["brightness"])))
-                if on is not None:
-                    await (dev.turn_on() if on else dev.turn_off())
-                logger.info(f"Tapo command -> {self.node}: {cmd}")
-                # Commands return no state: read it back.
-                await asyncio.wait_for(dev.update(), self.TIMEOUT)
-                self._seen(dev)
+                await asyncio.wait_for(self._do_apply(cmd), self.COMMAND_TIMEOUT - 1)
                 ok = True
-            except Exception as e:
+            except (Exception, asyncio.CancelledError) as e:
+                if isinstance(e, asyncio.CancelledError) and self._stopping:
+                    raise
                 logger.error(f"Tapo '{self.node}': command {cmd} failed: {e!r}")
                 await self._failed(e)
                 ok = False
         self.emit(self.to_record(self.state))
         return ok
+
+    async def _do_apply(self, cmd):
+        if self.dev is None:
+            await self._connect()
+        dev = self.dev
+        light = self._light(dev)
+        on = cmd.get("state_on")
+        if on is not None:
+            on = onoff_command_value(on)
+            if on == "toggle":
+                # Toggle what the bulb is now, not what the last poll saw
+                # (the wall switch may have changed it since).
+                await asyncio.wait_for(dev.update(), self.TIMEOUT)
+                on = 0.0 if dev.is_on else 1.0
+        if "color_temp" in cmd:
+            await light.set_color_temp(int(round(cmd["color_temp"])))
+        if "hue" in cmd or "saturation" in cmd:
+            hsv = light.hsv
+            await light.set_hsv(int(round(cmd.get("hue", hsv[0]))),
+                                int(round(cmd.get("saturation", hsv[1]))),
+                                int(round(cmd.get("brightness", light.brightness))))
+        elif "brightness" in cmd:
+            await light.set_brightness(int(round(cmd["brightness"])))
+        if on is not None:
+            await (dev.turn_on() if on else dev.turn_off())
+        logger.info(f"Tapo command -> {self.node}: {cmd}")
+        # Commands return no state: read it back.
+        await asyncio.wait_for(dev.update(), self.TIMEOUT)
+        self._seen(dev)
 
     # ------------------------------------------------------------------ #
     #  Firmware                                                          #

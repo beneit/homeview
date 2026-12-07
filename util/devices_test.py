@@ -420,8 +420,11 @@ class FakeBulb:
         self.sys_info = {"overheated": False, "default_states": {"type": "last_states"},
                          "auto_biorhythm_light_enable": False, "dynamic_light_effect_enable": False}
         self.fail = None
+        self.hang = False
 
     async def update(self):
+        if self.hang:
+            await asyncio.sleep(3600)
         if self.fail:
             raise self.fail
 
@@ -552,6 +555,61 @@ def test_tapo():
           and bulb.mode_of("color_temp") == "white" and bulb.mode_of("brightness") is None)
 
 
+def test_tapo_outside_changes():
+    section("Tapo bulbs: changes made outside homeview")
+    fake = FakeBulb()
+    bulb, queue = bulb_with(fake)
+    asyncio.run(bulb.refresh())
+    fake.is_on = False                       # the Tapo app, or someone at the wall
+    asyncio.run(bulb.refresh())
+    check("a change made outside is picked up by the next poll and written",
+          queue[-1][1] is True and queue[-1][0]["state_on"] == 0.0, queue[-1])
+
+    # Switched off at the wall, then on again: the bulb comes back lit.
+    fake.fail = asyncio.TimeoutError()
+    asyncio.run(bulb.refresh())
+    fake.fail, fake.is_on = None, True
+    asyncio.run(bulb.refresh())
+    check("back from the wall switch, the bulb's own state replaces the old one",
+          queue[-1][1] is True and queue[-1][0]["state_on"] == 1.0
+          and queue[-1][0]["reachable"] == 1.0, queue[-1])
+    check("…and it is looked at again soon, while it settles", bulb._recheck_soon is True)
+
+    # A poll that never answers must not freeze the bulb.
+    fake.hang = True
+    bulb.TIMEOUT = 0.05
+    started = time.time()
+    asyncio.run(bulb.refresh())
+    check("a hanging poll times out and the bulb reads unreachable",
+          time.time() - started < 2 and bulb.reachable is False
+          and queue[-1][0]["reachable"] == 0.0, (time.time() - started, queue[-1]))
+    fake.hang = False
+
+    # A cancellation raised inside python-kasa is a failed poll, not the end.
+    fake.fail = asyncio.CancelledError()
+    try:
+        asyncio.run(bulb.refresh())
+        survived = True
+    except BaseException:
+        survived = False
+    check("a CancelledError from inside python-kasa does not end the polling",
+          survived and bulb.reachable is False)
+    fake.fail = None
+    asyncio.run(bulb.refresh())
+    check("…and the next poll reconnects", bulb.reachable is True)
+
+    # Toggle asks the bulb first, not the last poll.
+    import threading
+    loop = asyncio.new_event_loop()
+    threading.Thread(target=loop.run_forever, daemon=True).start()
+    bulb.loop = loop
+    bulb.state["is_on"] = False                # what the last poll saw
+    fake.is_on = True                          # what the bulb is now
+    bulb.command({"state_on": "toggle"})
+    check("toggle reads the bulb before deciding", fake.is_on is False)
+    loop.call_soon_threadsafe(loop.stop)
+
+
 def test_step_line():
     section("change-only series")
     from app.api.dashboard import step_line
@@ -573,7 +631,7 @@ def test_step_line():
 def main():
     print("Device interface checks")
     for test in (test_ble, test_dht, test_zigbee, test_derive, test_config_errors,
-                 test_commands, test_remote, test_world, test_tapo, test_step_line):
+                 test_commands, test_remote, test_world, test_tapo, test_tapo_outside_changes, test_step_line):
         test()
     failed = [name for name, passed, _ in RESULTS if not passed]
     print(f"\n{len(RESULTS) - len(failed)}/{len(RESULTS)} checks passed")
