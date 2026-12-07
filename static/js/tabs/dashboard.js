@@ -165,6 +165,8 @@ function resolvePanel(panel, entries) {
     return {
       kind: "search",
       label: panel.title || "Series",
+      // One line whose name the picker already shows: a legend adds nothing.
+      legend: false,
       options,
       choice: (options[0] || {}).value || null,
       view: (pick) => {
@@ -385,7 +387,7 @@ function layoutFor(panel, window_, template) {
     yaxis: { title: { text: unit } },
     xaxis: { type: "date" },
     uirevision: `keep|${JSON.stringify(panel.choice ?? null)}`,
-    showlegend: true,
+    showlegend: panel.legend !== false,
   };
   if (template) layout.template = template;
   if (window_) {

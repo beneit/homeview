@@ -324,9 +324,14 @@ def payload(config, world, device_config, config_version, load_errors=(),
     """
     load_errors = list(load_errors)
     if mode_store is not None:
+        mode_store.reload_if_changed()
+        file_errors = mode_store.errors
+        # A broken file is the cause; "no group X" would point at the floorplan.
+        load_errors.extend(f"config/modes.json: {e}" for e in file_errors)
         known = {g["id"] for g in mode_store.snapshot()}
         for element in config["elements"]:
-            if element["kind"] == schema.KIND_MODES and element["group"] not in known:
+            if element["kind"] == schema.KIND_MODES and element["group"] not in known \
+                    and not file_errors:
                 load_errors.append(f"element {element['id']!r}: there is no group "
                                    f"{element['group']!r} in config/modes.json")
         # A renamed mode changes the buttons, so it must rebuild the overlay.
