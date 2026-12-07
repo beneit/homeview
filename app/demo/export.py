@@ -162,7 +162,7 @@ class Demo:
         self.catalog = field_catalog(self.devices)
 
         self.dashboard = _read_json(os.path.join(config_dir, "dashboard.json"))
-        for block in ("influx", "mqtt", "server"):
+        for block in ("influx", "mqtt", "server", "tapo"):
             if block in self.dashboard:
                 raise ExportError(f"demo/config/dashboard.json has an {block!r} "
                                   f"block; the demo needs none, and it would "

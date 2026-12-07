@@ -68,5 +68,9 @@
         "host": "localhost",
         "port": 1883,
         "base_topic": "zigbee2mqtt"
+    },
+    "tapo": {
+        "username": "REPLACE_WITH_TAPO_ACCOUNT_EMAIL",
+        "password": "REPLACE_WITH_TAPO_ACCOUNT_PASSWORD"
     }
 }
