@@ -35,6 +35,7 @@ import pytz
 from flask import Blueprint, request
 
 from app.api.common import fail, ok, requires, services
+from app.devices.fields import KIND_ONOFF
 # The InfluxDB client is imported where it is used, not here, so that the
 # demo export (app/demo/export.py) can import this module's pure functions
 # on a machine without influxdb-client.
@@ -297,9 +298,12 @@ def query_last_before(query_api, org, bucket, fields, win):
 
 def step_line(points, before, start, stop, modes=None, mode_before=None, want=None):
     """
-    A change-only series as a step line over the window.
+    A change-only or on/off series as a step line over the window.
 
-    The value in force at the window's start (the last one before it) is put
+    Only the changes are kept: a repeat of the value in force is dropped, so
+    a plug that reports ``state_on`` with every power reading still comes out
+    as a few points a day. Nothing is averaged, so an on/off line is 0 or 1
+    at any zoom. The value in force at the window's start (the last one before it) is put
     at the start, and the last value is carried to the window's end, so a
     lamp that was switched once yesterday still has a line today. For a
     field that only exists in one mode (``want``: a bulb's colour_temp in
@@ -336,7 +340,8 @@ def step_line(points, before, start, stop, modes=None, mode_before=None, want=No
                 current = None
             in_mode = now_in
         elif in_mode:
-            add(t, x)
+            if current is None or x != current:
+                add(t, x)
             current = x
     if current is not None and (not t_out or t_out[-1] < stop):
         add(stop, current)
@@ -344,8 +349,9 @@ def step_line(points, before, start, stop, modes=None, mode_before=None, want=No
 
 
 def step_series(query_api, org, bucket, fields, win, local_tz, interface):
-    """``{field: step_line}`` for the change-only fields of one device."""
-    wanted_modes = {f: interface.mode_of(f) for f in fields}
+    """``{field: step_line}`` for the change-only and on/off fields of one device."""
+    wanted_modes = {f: (interface.mode_of(f) if interface is not None else None)
+                    for f in fields}
     query_fields = list(fields)
     if any(wanted_modes.values()):
         query_fields.append("color_mode")
@@ -387,8 +393,9 @@ def series():
 
     Returns per device ``{node, name, aggregate_seconds, fields: {F: {t, v}}}``
     and the resolved window (as axis range and as From/To box values). A
-    field the device records on change only comes as ``{t, v, step: true}``,
-    never aggregated, with the value in force at the window's start.
+    field the device records on change only, and every on/off field, comes
+    as ``{t, v, step: true}``: never aggregated, reduced to its changes,
+    with the value in force at the window's start.
     """
     svc = services()
     plots_cfg = svc.dash_cfg.get("plots") or {}
@@ -451,8 +458,9 @@ def series():
         }
         interface = svc.devices.get(node)
         on_change = interface.on_change_fields() if interface is not None else set()
-        stepped = [f for f in fields if f in on_change]
-        plain = [f for f in fields if f not in on_change]
+        kinds = svc.catalog.get(node) or {}
+        stepped = [f for f in fields if f in on_change or kinds.get(f) == KIND_ONOFF]
+        plain = [f for f in fields if f not in stepped]
         try:
             if plain:
                 df = query_bucket(query_api, svc.influx_org, bucket, plain, win,

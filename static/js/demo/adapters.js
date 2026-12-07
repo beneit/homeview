@@ -531,7 +531,8 @@ export async function series(params) {
       // value in force at the window's start to its end, never aggregated
       // (app/api/dashboard.step_line; the demo's bulbs stay in white mode,
       // so the colour-mode breaks are not needed here).
-      const stepped = wanted.filter((f) => device.fields[f].on_change);
+      const isStep = (f) => device.fields[f].on_change || device.fields[f].kind === "onoff";
+      const stepped = wanted.filter(isStep);
       if (stepped.length) {
         const raw = await replay.window(node.node, stepped, from, until);
         const before = await replay.latest(node.node, stepped, from);
@@ -539,8 +540,15 @@ export async function series(params) {
           const t = [];
           const v = [];
           if (before[field]) { t.push(from); v.push(before[field].value); }
-          t.push(...raw[field].t);
-          v.push(...raw[field].v);
+          // Changes only: a plug repeats its state with every power report.
+          let previous = v.length ? v[0] : undefined;
+          raw[field].t.forEach((ms, i) => {
+            const x = raw[field].v[i];
+            if (x !== null && x === previous) return;
+            t.push(ms);
+            v.push(x);
+            previous = x === null ? undefined : x;
+          });
           const last = [...v].reverse().find((x) => x !== null);
           if (last !== undefined) { t.push(until); v.push(last); }
           if (!t.length) continue;
@@ -551,7 +559,7 @@ export async function series(params) {
           };
         }
       }
-      const plain = wanted.filter((f) => !device.fields[f].on_change);
+      const plain = wanted.filter((f) => !isStep(f));
       // The coarsest resolution that still gives `points` over the span.
       const source = agg && agg >= ctx.s.data.coarse_step ? replay.coarseWindow : replay.window;
       const data = plain.length ? await source(node.node, plain, from, until) : {};

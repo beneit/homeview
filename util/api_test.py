@@ -49,7 +49,7 @@ DEVICES = {
                      "bucket": "sensor_data_aqara_door_1",
                      "measurements": {"contact": "bool", "battery": "%"}},
     "plug_1": {"name": "TV", "role": "actuator", "type": "zigbee",
-               "device_class": "plug", "id": "0xaaaa",
+               "device_class": "plug", "id": "0xaaaa", "bucket": "sensor_data_plug_1",
                "measurements": {"state_on": "onoff", "power": "W", "linkquality": "lqi"}},
     "plug_2": {"name": "Corner Light", "role": "actuator", "type": "zigbee",
                "device_class": "plug", "id": "0xbbbb",
@@ -305,6 +305,19 @@ def test_series():
               living["aggregate_seconds"] == 864, living["aggregate_seconds"])
         check("the aggregation went into the query",
               any("aggregateWindow(every: 864s" in q for q in influx.api.queries))
+
+        plug_frame = pd.DataFrame({
+            "_time": [now - timedelta(minutes=m) for m in (50, 40, 30, 20, 10)],
+            "_field": ["state_on"] * 5,
+            "_value": [1.0, 1.0, 0.0, 0.0, 1.0],
+        })
+        influx_plug = FakeInflux(frame=plug_frame)
+        client_plug, _ = make_app(tmp, influx=influx_plug)
+        body = client_plug.get("/api/series?fields=state_on&nodes=plug_1&range=-24h").get_json()
+        line = body["series"][0]["fields"].get("state_on", {})
+        check("a plug's state_on is a step line of its changes, never averaged",
+              line.get("step") is True and line.get("v") == [1.0, 0.0, 1.0, 1.0]
+              and not any("aggregateWindow" in q for q in influx_plug.api.queries), line)
 
         r = client.get("/api/series?fields=Temperature&start=2026-11-30 10:00:00"
                        "&stop=2026-11-30 11:00:00")

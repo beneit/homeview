@@ -624,6 +624,11 @@ def test_step_line():
                      mode_before="white", want="white")
     check("colour_temp breaks while the bulb is in colour mode",
           line["v"] == [2700.0, None, 3000.0, 3000.0], line)
+    line = step_line([("2026-01-01 10:00:00", 1.0), ("2026-01-01 10:05:00", 1.0),
+                      ("2026-01-01 10:10:00", 0.0), ("2026-01-01 10:20:00", 0.0)],
+                     1.0, "2026-01-01 09:00:00", "2026-01-01 12:00:00")
+    check("a plug's repeated state_on reports are reduced to its changes",
+          line["v"] == [1.0, 0.0, 0.0] and line["t"][1] == "2026-01-01 10:10:00", line)
     line = step_line([], 2700, "a", "b", modes=[], mode_before="color", want="white")
     check("…and does not start with a stale value in colour mode", line["t"] == [], line)
 
