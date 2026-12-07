@@ -544,7 +544,8 @@ changed (and once at startup), so a bulb switched 15 times a day writes about
 15 points; plots draw these fields as steps. `color_mode` is `white` or
 `color`: in white mode `color_temp` is recorded, in colour mode `hue` and
 `saturation` (the other mode's fields are left out, and the plot breaks the
-line). `reachable` (1/0) is always recorded.
+line). `reachable` (1/0) is always recorded without being listed, and can be
+plotted and used in automations like any other field.
 
 **Switched off at the wall** is normal: the bulb is unreachable, and for the
 app that is an off bulb (`state_on` 0, `power` 0, `reachable` 0), written once.

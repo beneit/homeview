@@ -122,28 +122,40 @@ def field_catalog(device_config):
     """
     Build ``{device_key: {field_name: kind}}`` for the whole installation.
 
-    Exactly what ``measurements`` lists: derived fields (DewPoint, ...) are
-    listed there too when they are wanted, and nothing is implied.
+    What ``measurements`` lists -- derived fields (DewPoint, ...) are listed
+    there too when they are wanted -- plus the fields the device's interface
+    always records (a bulb's ``reachable``, see ``Device.implicit_fields``).
     """
     catalog = {}
     for node, cfg in (device_config or {}).items():
-        measurements = cfg.get("measurements") or {}
-        catalog[node] = {name: field_kind(unit) for name, unit in measurements.items()}
+        catalog[node] = {name: field_kind(unit)
+                         for name, unit in _all_fields(cfg, node).items()}
     return catalog
+
+
+def _all_fields(cfg, node=None):
+    """``{field: unit}``: the listed measurements and the interface's implicit fields."""
+    fields = dict((cfg or {}).get("measurements") or {})
+    interface = build_device(node or "", cfg or {})
+    if interface is not None:
+        for name, unit in interface.implicit_fields().items():
+            fields.setdefault(name, unit)
+    return fields
 
 
 def field_unit(device_cfg, field):
     """
-    The devices.json unit of a field, as written there ("C", "%RH", "mV").
-    "" if unknown.
+    The unit of a field, as devices.json writes it ("C", "%RH", "mV"), or
+    for an implicit field as its interface gives it. "" if unknown.
     """
     measurements = (device_cfg or {}).get("measurements") or {}
     if field in measurements:
         return measurements[field]
     lowered = str(field).lower()
-    for name, unit in measurements.items():
-        if name.lower() == lowered:
-            return unit
+    for fields in (measurements, _all_fields(device_cfg)):
+        for name, unit in fields.items():
+            if name.lower() == lowered:
+                return unit
     return ""
 
 

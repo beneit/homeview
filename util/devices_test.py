@@ -543,6 +543,10 @@ def test_tapo():
     sent = devices.dispatch([{"target": "bath", "command": "on"}])
     check("a remote's or an automation's 'on' reaches a bulb", sent == 1 and fake.is_on is True)
     loop.call_soon_threadsafe(loop.stop)
+    catalog = field_catalog({"bath": BULB})
+    check("reachable is in the catalog without being listed (plots, automations)",
+          catalog["bath"].get("reachable") == "onoff" and "reachable" not in BULB["measurements"],
+          catalog["bath"])
     check("the bulb is recorded on change, field by field",
           {"state_on", "brightness", "reachable"} <= bulb.on_change_fields()
           and bulb.mode_of("color_temp") == "white" and bulb.mode_of("brightness") is None)

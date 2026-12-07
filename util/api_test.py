@@ -671,6 +671,7 @@ def test_bulbs():
         check("the config marks a bulb's fields as recorded on change",
               fields["brightness"]["on_change"] and fields["power"]["derived"]
               and fields["color_temp"]["mode"] == "white"
+              and fields["reachable"]["kind"] == "onoff" and fields["reachable"]["on_change"]
               and not client.get("/api/config").get_json()["devices"]["plug_1"]["fields"]["power"]["on_change"],
               fields)
         check("the world state reads a bulb from its live view",

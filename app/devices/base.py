@@ -94,6 +94,15 @@ class Device:
         state). Default: every reading. See "Observed vs recorded"."""
         return True
 
+    def implicit_fields(self):
+        """
+        ``{field: unit}`` the interface records without being asked to, because
+        they describe the connection rather than the device (a polled bulb's
+        ``reachable``). They are in the catalog like listed fields, so plots
+        and automations can use them; they are never listed in devices.json.
+        """
+        return {}
+
     def on_change_fields(self):
         """Fields recorded only when they change (step functions in a plot)."""
         return set()

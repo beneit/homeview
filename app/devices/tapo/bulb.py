@@ -168,6 +168,9 @@ class TapoBulb(Device):
     def offline_record(self):
         return self.to_record({"reachable": False})
 
+    def implicit_fields(self):
+        return {"reachable": "onoff"}
+
     def on_change_fields(self):
         """Every field of a bulb is recorded on change."""
         return set(self.measurements) | {"reachable"}
