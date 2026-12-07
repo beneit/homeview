@@ -37,8 +37,11 @@ class Device:
     """
 
     #: True for devices that report by themselves (Zigbee, BLE). Polled devices
-    #: (DHT, later Tapo) run their own loop in :meth:`start`.
+    #: (DHT, Tapo) run their own loop in :meth:`start`.
     push = True
+    #: True for polled devices the web service polls as well, for its live
+    #: view (Tapo). Never for hardware only one process may own (GPIO).
+    live_in_webservice = False
 
     def __init__(self, node, cfg, hub=None):
         self.node = node
@@ -90,6 +93,23 @@ class Device:
         """Whether a record is written to InfluxDB (it always updates the world
         state). Default: every reading. See "Observed vs recorded"."""
         return True
+
+    def on_change_fields(self):
+        """Fields recorded only when they change (step functions in a plot)."""
+        return set()
+
+    def mode_of(self, field):
+        """For a field that only exists in one mode of the device (a bulb's
+        colour_temp in white mode), that mode's name; else None."""
+        return None
+
+    def live(self):
+        """
+        The device's current state for the UI, where the process has one:
+        ``{"record", "online", "last_seen", "info"}``. None when only the
+        database knows (BLE, DHT seen from the web service).
+        """
+        return None
 
     def offline_record(self):
         """What to write while a polled device is unreachable."""

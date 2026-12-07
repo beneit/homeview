@@ -241,9 +241,12 @@ class WorldState:
     """
 
     def __init__(self, device_config, zigbee_client=None, timezone="Europe/Berlin",
-                 fallback_reader=None):
+                 fallback_reader=None, devices=None):
         self.device_config = device_config or {}
         self.zigbee_client = zigbee_client
+        # The web service's device registry: polled devices with a live view
+        # (Tapo) are read from it. The recorder gets them through update().
+        self.devices = devices
         # Translators for the Zigbee cache (native payload -> record).
         self._interfaces = {}
         self.fallback_reader = fallback_reader
@@ -297,6 +300,12 @@ class WorldState:
                 hit = _get_ci(self._translate(node, cfg, state), field)
                 if hit is not None:
                     return hit[1], self.zigbee_client.get_state_time(node)
+        elif self.devices is not None:
+            live = self.devices.live(node)
+            if live and live.get("record"):
+                hit = _get_ci(live["record"], field)
+                if hit is not None:
+                    return hit[1], live.get("polled_at") or live.get("last_seen")
 
         with self._lock:
             values = dict(self._values.get(node, {}))

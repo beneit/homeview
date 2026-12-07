@@ -20,7 +20,7 @@ import logging
 
 from flask import Blueprint
 
-from app.api.common import body_json, fail, ok, services
+from app.api.common import body_json, fail, ok, services, unavailable
 from app.floorplan import live as floorplan_live, schema as floorplan_schema
 # The Zigbee helpers (and with them paho-mqtt) are imported where they are
 # used, not here, so that the demo export (app/demo/export.py) can import
@@ -77,8 +77,9 @@ def floorplan_set():
         return fail(f"{target!r} is not a switch on the floorplan", 403)
     if command not in floorplan_schema.SWITCH_COMMANDS:
         return fail(f"unknown command {command!r}")
-    if not svc.zigbee_ok():
-        return fail("not connected to Zigbee2MQTT", 503, feature="zigbee")
+    missing = svc.transport_ok(target)
+    if missing:
+        return unavailable(missing)
 
     sent = svc.devices.dispatch([{"target": target, "command": command}],
                                 source="floorplan")
@@ -88,4 +89,5 @@ def floorplan_set():
         # and show the failure instead of waiting for an echo that is not
         # coming.
         return fail("command was not accepted by the broker", 502, sent=0)
-    return ok(sent=sent, connected=svc.zigbee_client.connected)
+    zc = svc.zigbee_client
+    return ok(sent=sent, connected=bool(zc is not None and zc.connected))

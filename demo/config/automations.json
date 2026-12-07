@@ -147,7 +147,9 @@
             "lamp_storage_4",
             "lamp_storage_5",
             "lamp_hallway",
-            "lamp_office"
+            "lamp_office",
+            "window_light_left",
+            "window_light_right"
           ],
           "command": "off"
         },
@@ -165,6 +167,27 @@
             "heater_bathroom"
           ],
           "command": "off"
+        }
+      ]
+    },
+    {
+      "id": "window_lights",
+      "name": "Shop window lights at dusk",
+      "enabled": true,
+      "notes": "Two Tapo bulbs in the shop window, on until the night sweep.",
+      "min_interval_sec": 0,
+      "trigger": {
+        "kind": "time_of_day",
+        "at": "16:00"
+      },
+      "conditions": [],
+      "actions": [
+        {
+          "targets": [
+            "window_light_left",
+            "window_light_right"
+          ],
+          "command": "on"
         }
       ]
     },

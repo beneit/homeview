@@ -276,7 +276,7 @@ class Model:
 
         # ---- devices ----
         self.climate, self.outdoor_sensor = [], None
-        self.contacts, self.plugs = {}, {}
+        self.contacts, self.plugs, self.bulbs = {}, {}, {}
         for akey, area in (cfg.get("areas") or {}).items():
             for key, spec in (area.get("devices") or {}).items():
                 if key not in devices:
@@ -308,6 +308,8 @@ class Model:
                     self._contact(key, spec, data, akey, room_ref, errs)
                 elif kind == "plug":
                     self._plug(key, spec, data, akey, errs)
+                elif kind == "bulb":
+                    self._bulb(key, data, errs)
         if self.outdoor_sensor is None:
             errs.append("no climate sensor with environment: outdoor (the real data)")
 
@@ -422,6 +424,17 @@ class Model:
         bat = data.get("battery") or {}
         entry["battery"] = (bat.get("start", 90), bat.get("drain_per_week", 0.2))
         self.contacts[key] = entry
+
+    def _bulb(self, key, data, errs):
+        where = f"{key}: data"
+        if data.get("switch") != "automation":
+            errs.append(f"{where}.switch must be automation")
+        b, ct = data.get("brightness", 80), data.get("color_temp", 2700)
+        if not (_num(b) and 1 <= b <= 100):
+            errs.append(f"{where}.brightness must be 1-100")
+        if not (_num(ct) and 2500 <= ct <= 6500):
+            errs.append(f"{where}.color_temp must be 2500-6500")
+        self.bulbs[key] = {"node": key, "brightness": b, "color_temp": ct}
 
     def _plug(self, key, spec, data, akey, errs):
         where = f"{key}: data"
@@ -797,6 +810,9 @@ class Simulation:
                               "voltage": prng.uniform(229, 233), "lqi": prng.uniform(70, 170),
                               "next_report": 0.0, "phase0": prng.uniform(0, 3600),
                               "cycle_on": None, "noise": prng.gauss(0, 1)}
+        # bulbs: switched by the automations only, no randomness (so adding
+        # one changes no other device's data)
+        self.bulb = {key: {"on": False} for key in model.bulbs}
         # contacts
         self.contact = {}
         crng = random.Random(f"{model.seed}:contacts")
@@ -852,7 +868,25 @@ class Simulation:
                     on = (not self.plug[node]["on"]) if cmd == "toggle" else cmd == "on"
                     self._set_plug(node, on, self.t + 0.3)
                     sent += 1
+                elif node in self.bulb and cmd in ("on", "off", "toggle"):
+                    on = (not self.bulb[node]["on"]) if cmd == "toggle" else cmd == "on"
+                    self._set_bulb(node, on, self.t + 0.3)
+                    sent += 1
         return sent
+
+    def _report_bulb(self, key, t):
+        """A Tapo bulb's state as python-kasa reads it (what the interface
+        polls). Written on change only, as the recorder writes a bulb."""
+        b = self.m.bulbs[key]
+        self._report(key, t, {"is_on": self.bulb[key]["on"], "brightness": b["brightness"],
+                              "color_temp": b["color_temp"], "hue": 0, "saturation": 0,
+                              "model": "L430C"})
+
+    def _set_bulb(self, key, on, t):
+        if self.bulb[key]["on"] == on:
+            return
+        self.bulb[key]["on"] = on
+        self._report_bulb(key, t)
 
     # ------------------------------------------------------------------ #
     #  Reporting                                                         #
@@ -1041,6 +1075,8 @@ class Simulation:
         events = list(events)
         ei = 0
         self.pending = []                     # (t, plug) burst ends
+        for key in self.bulb:                 # the recorder's first point
+            self._report_bulb(key, m.t_first)
         trace = self.trace
         t_min = m.t_first
         k = 0

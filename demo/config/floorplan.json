@@ -310,6 +310,32 @@
       }
     },
     {
+      "id": "switch_window_light_left",
+      "kind": "switch",
+      "at": [
+        160,
+        870
+      ],
+      "icon": "lamp",
+      "label": "Window L",
+      "bind": {
+        "node": "window_light_left"
+      }
+    },
+    {
+      "id": "switch_window_light_right",
+      "kind": "switch",
+      "at": [
+        420,
+        870
+      ],
+      "icon": "lamp",
+      "label": "Window R",
+      "bind": {
+        "node": "window_light_right"
+      }
+    },
+    {
       "id": "switch_plug_counter",
       "kind": "switch",
       "at": [

@@ -33,6 +33,9 @@ def _class_for(cfg):
     if d_type == "DHT11":
         from app.devices.dht import DhtDevice
         return DhtDevice
+    if d_type == "tapo":
+        from app.devices.tapo.bulb import TapoBulb
+        return TapoBulb
     if d_type == "zigbee":
         device_class = cfg.get("device_class")
         if cfg.get("role") == "remote" or device_class == "scene_switch":
@@ -62,15 +65,20 @@ class Devices:
     Args:
         device_config (dict): devices.json (enabled devices).
         zigbee_client (ZigbeeClient): the MQTT connection, or None.
+        tapo_account (dict): ``{"username", "password"}`` from the "tapo"
+            block of dashboard.json, or None.
 
     The recorder calls :meth:`attach` with the writer queue and then
-    :meth:`start`. The web service only uses the registry for translation
-    (:meth:`translate`) and commands (:meth:`dispatch`).
+    :meth:`start`. The web service uses the registry for translation
+    (:meth:`translate`) and commands (:meth:`dispatch`), and polls the devices
+    that need it for a live view in a thread of its own (:meth:`start_live`).
     """
 
-    def __init__(self, device_config, zigbee_client=None):
+    def __init__(self, device_config, zigbee_client=None, tapo_account=None):
         self.config = device_config or {}
         self.zigbee_client = zigbee_client
+        self.tapo_account = tapo_account
+        self.live_loop = None
         self.started_at = None
         self._queue = None
         self._loop = None
@@ -102,9 +110,30 @@ class Devices:
         device = self._devices.get(node)
         return device.to_record(raw) if device is not None else {}
 
+    def live(self, node):
+        """The device's live state (see :meth:`Device.live`), or None."""
+        device = self._devices.get(node)
+        return device.live() if device is not None else None
+
+    def has_tapo(self):
+        from app.devices.tapo.bulb import TapoBulb
+        return bool(self.of_type(TapoBulb))
+
+    def tapo_ok(self):
+        """python-kasa installed and a Tapo account configured."""
+        import importlib.util
+        account = self.tapo_account or {}
+        return (importlib.util.find_spec("kasa") is not None
+                and bool(account.get("username")) and bool(account.get("password"))
+                and not str(account.get("username")).startswith("REPLACE_WITH"))
+
     def log_errors(self):
         for node, message in self.errors:
             logger.error(f"devices.json: '{node}' {message}")
+        if self.has_tapo() and not self.tapo_ok():
+            logger.error("Tapo bulbs are configured, but python-kasa is not installed "
+                         "(requirements-optional.txt) or config/dashboard.json has no "
+                         "\"tapo\" account. They stay unreachable.")
 
     # ------------------------------------------------------------------ #
     #  Recording                                                         #
@@ -174,6 +203,37 @@ class Devices:
             await device.stop()
         if self.zigbee_client is not None:
             self.zigbee_client.stop()
+
+    def start_live(self):
+        """
+        Poll the devices that have a live view (Tapo) in a background thread
+        with its own event loop. For the web service: nothing is queued for a
+        writer; the devices keep their state for :meth:`live`.
+        """
+        import threading
+
+        live = [d for d in self._devices.values() if d.live_in_webservice]
+        if not live:
+            return None
+        ready = threading.Event()
+
+        def run():
+            loop = asyncio.new_event_loop()
+            asyncio.set_event_loop(loop)
+            self.live_loop = loop
+
+            async def begin():
+                for device in live:
+                    await device.start()
+                ready.set()
+
+            loop.run_until_complete(begin())
+            loop.run_forever()
+
+        thread = threading.Thread(target=run, name="devices-live", daemon=True)
+        thread.start()
+        ready.wait(5)
+        return thread
 
     # ------------------------------------------------------------------ #
     #  Control                                                           #

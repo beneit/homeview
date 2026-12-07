@@ -10,7 +10,9 @@ in ``UNIT_KINDS`` ("C", "%RH", "W", "lqi", "12BitADC", ...) is a number.
     onoff    a switch, stored as 1.0 / 0.0. Always a float: InfluxDB fixes a
              field's type on its first write, and ``state_on`` has been
              written as a float since it was introduced.
-    string   nominal categorical data, stored as a string
+    string   free text, stored as a string
+    category nominal categorical data with a few known values (a bulb's
+             ``color_mode``: "white"/"color"), stored as a string
     event    a momentary string (a remote's ``action``), one point per event
 
 Interfaces (``app/devices/``) hand the writer values of these kinds only.
@@ -20,6 +22,7 @@ KIND_NUMBER = "number"
 KIND_BOOL = "bool"
 KIND_ONOFF = "onoff"
 KIND_STRING = "string"
+KIND_CATEGORY = "category"
 KIND_EVENT = "event"
 
 # Units in devices.json that denote a non-numeric value.
@@ -29,10 +32,14 @@ UNIT_KINDS = {
     "event": KIND_EVENT,
     "string": KIND_STRING,
     "text": KIND_STRING,
+    "category": KIND_CATEGORY,
 }
 
 # Kinds whose values are stored as strings.
-STRING_KINDS = (KIND_STRING, KIND_EVENT)
+STRING_KINDS = (KIND_STRING, KIND_CATEGORY, KIND_EVENT)
+
+# Kinds stored as numbers (on/off is 1.0/0.0): what a plot can draw.
+NUMERIC_KINDS = (KIND_NUMBER, KIND_ONOFF)
 
 
 def field_kind(unit):

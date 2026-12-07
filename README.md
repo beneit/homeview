@@ -54,7 +54,8 @@ The single device inventory. `type` is the transport (`zigbee`, `BLE`, `DHT11`),
 (`sensor`, `actuator`, `remote`), `measurements` what to record, in the app's names and units. Each kind of
 device has an interface in `app/devices/` that translates between its own payloads and the app (records in,
 commands out); `python3 util/devices_test.py` checks them with no hardware. See manual/DEVICE_SETUP.md for the
-full reference and pairing instructions, and designs/devices-design.md for the reasoning.
+full reference and pairing instructions, and designs/devices-design.md for the reasoning. Tapo smart bulbs
+need python-kasa (`pip install -r requirements-optional.txt`) and a `tapo` account block in config/dashboard.json.
 
 ## demo/ - the static demo
 A made-up shop with its own devices, floorplan, automations and generated data, published as a static

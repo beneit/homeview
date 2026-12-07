@@ -27,6 +27,8 @@ from app.devices.commands import dispatch_specs, spec_command
 from app.devices.ble.nrf import MANUFACTURER_ID, NrfSensor, decode_ble_data
 from app.devices.ble.scanner import BleScanner
 from app.devices.dht import DhtDevice
+from app.devices.tapo import power as power_model
+from app.devices.tapo.bulb import TapoBulb, classify_error
 from app.devices.zigbee import remote as remote_module
 
 RESULTS = []
@@ -371,10 +373,203 @@ def test_world():
           catalog["nRF52_3"])
 
 
+# ---------------------------------------------------------------------- #
+#  Tapo bulbs                                                            #
+# ---------------------------------------------------------------------- #
+BULB = {"name": "Bath", "role": "actuator", "type": "tapo", "device_class": "light",
+        "id": "192.0.2.41", "device_id": "ABC", "read_interval_sec": 10,
+        "measurements": {"state_on": "onoff", "brightness": "%", "color_mode": "category",
+                         "color_temp": "K", "hue": "deg", "saturation": "%", "power": "W"},
+        "light": {"brightness": True, "color_temp": [2700, 4000], "color": True},
+        "device_settings": {"auto_update": False, "power_on": "last_state"}}
+
+
+class FakeLight:
+    is_dimmable = is_color = is_variable_color_temp = True
+    valid_temperature_range = (2500, 6500)
+
+    def __init__(self):
+        self.brightness, self.color_temp, self.hsv = 50, 3500, (0, 0, 50)
+        self.calls = []
+
+    async def set_brightness(self, b):
+        self.calls.append(("brightness", b)); self.brightness = b
+
+    async def set_color_temp(self, k):
+        self.calls.append(("color_temp", k)); self.color_temp = k
+
+    async def set_hsv(self, h, s, v):
+        self.calls.append(("hsv", h, s, v)); self.hsv = (h, s, v); self.color_temp = 0; self.brightness = v
+
+
+class FakeFirmware:
+    def __init__(self):
+        self.auto_update_enabled = True
+        self.current_firmware = "1.0.9"
+
+    async def set_auto_update_enabled(self, enabled):
+        self.auto_update_enabled = enabled
+
+
+class FakeBulb:
+    def __init__(self, device_id="ABC"):
+        self.is_on, self.model, self.device_id, self.rssi, self.alias = True, "L430C", device_id, -58, "Bath"
+        self.light, self.fw = FakeLight(), FakeFirmware()
+        self.modules = {"Light": self.light, "Firmware": self.fw,
+                        "Cloud": type("Cloud", (), {"is_connected": False})()}
+        self.sys_info = {"overheated": False, "default_states": {"type": "last_states"},
+                         "auto_biorhythm_light_enable": False, "dynamic_light_effect_enable": False}
+        self.fail = None
+
+    async def update(self):
+        if self.fail:
+            raise self.fail
+
+    async def turn_on(self):
+        self.is_on = True
+
+    async def turn_off(self):
+        self.is_on = False
+
+    async def disconnect(self):
+        pass
+
+
+def bulb_with(fake):
+    async def connector(host, credentials):
+        if fake.fail:
+            raise fake.fail
+        return fake
+    devices = Devices({"bath": BULB})
+    queue = []
+    devices.emit = lambda node, record, persist=True: queue.append((record, persist))
+    bulb = TapoBulb("bath", BULB, devices, connector=connector)
+    return bulb, queue
+
+
+def test_tapo():
+    section("Tapo bulbs")
+    check("type tapo builds a TapoBulb", isinstance(build("b", BULB), TapoBulb))
+    bulb = build("b", BULB)
+    white = bulb.to_record({"is_on": True, "brightness": 100, "color_temp": 3500,
+                            "hue": 0, "saturation": 0, "model": "L430C"})
+    check("white mode: state_on, brightness, color_mode, color_temp, power, reachable",
+          white == {"state_on": 1.0, "brightness": 100.0, "color_mode": "white",
+                    "color_temp": 3500.0, "power": 4.085, "reachable": 1.0}, white)
+    color = bulb.to_record({"is_on": True, "brightness": 50, "color_temp": 0,
+                            "hue": 120, "saturation": 100, "model": "L430C"})
+    check("colour mode records hue and saturation, not color_temp",
+          color["color_mode"] == "color" and "color_temp" not in color
+          and color["hue"] == 120.0 and abs(color["power"] - (0.615 + 50 * 0.01951)) < 1e-3, color)
+    off = bulb.to_record({"is_on": False, "brightness": 50, "color_temp": 3500, "model": "L430C"})
+    check("off but reachable draws standby", off["power"] == 0.47 and off["state_on"] == 0.0, off)
+    check("unreachable is off, 0 W, and nothing else",
+          bulb.offline_record() == {"state_on": 0.0, "power": 0.0, "reachable": 0.0},
+          bulb.offline_record())
+    check("the power model interpolates between colour temperatures",
+          abs(power_model.estimate(power_model.model_for("L430C(EU)"), 1, 100, "white", 3000)
+              - (0.615 + 100 * (0.02726 + 0.03470) / 2)) < 1e-3)
+    check("an unknown model gives no power", power_model.model_for("L999") is None)
+
+    fake = FakeBulb()
+    bulb, queue = bulb_with(fake)
+    asyncio.run(bulb.refresh())
+    check("the first poll is written", len(queue) == 1 and queue[0][1] is True, queue)
+    check("device_settings: auto_update is switched off", fake.fw.auto_update_enabled is False)
+    asyncio.run(bulb.refresh())
+    check("an unchanged poll updates the world but is not written",
+          len(queue) == 2 and queue[1][1] is False, queue)
+    fake.light.brightness = 30
+    asyncio.run(bulb.refresh())
+    check("a change is written", queue[-1][1] is True and queue[-1][0]["brightness"] == 30.0)
+    fake.fail = asyncio.TimeoutError()
+    asyncio.run(bulb.refresh())
+    asyncio.run(bulb.refresh())
+    check("going unreachable writes the offline record once",
+          [p for _, p in queue[-2:]] == [True, False]
+          and queue[-1][0] == {"state_on": 0.0, "power": 0.0, "reachable": 0.0}, queue[-2:])
+    live = bulb.live()
+    check("the live view says unreachable since", live["online"] is False
+          and live["info"]["unreachable_since"] is not None and live["info"]["error"] is None)
+    fake.fail = None
+    asyncio.run(bulb.refresh())
+    check("back again: a record with reachable 1 is written",
+          queue[-1][1] is True and queue[-1][0]["reachable"] == 1.0, queue[-1])
+    check("the live view carries rssi, firmware and settings",
+          bulb.live()["info"]["rssi"] == -58 and bulb.live()["info"]["firmware"] == "1.0.9"
+          and bulb.live()["info"]["power_on"] == "last_state", bulb.live()["info"])
+
+    other, queue2 = bulb_with(FakeBulb(device_id="XYZ"))
+    asyncio.run(other.refresh())
+    check("an IP that now belongs to another bulb is reported, not used",
+          other.dev is None and other.error and "another bulb" in other.error, other.error)
+    check("authentication problems are 'unsupported', timeouts 'unreachable'",
+          classify_error(RuntimeError("authentication failed")) == "unsupported"
+          and classify_error(asyncio.TimeoutError()) == "unreachable")
+
+    caps = bulb.capabilities()
+    check("capabilities follow the light block (a narrower white range)",
+          caps["color_temp"] == {"min": 2700, "max": 4000} and "hue" in caps, caps)
+    for bad in ({"color_temp": 6500}, {"brightness": 0}, {"dim": 1}, {"state_on": "maybe"}):
+        try:
+            bulb.check_command(bad)
+            refused = False
+        except CommandError:
+            refused = True
+        check(f"refused: {bad}", refused)
+    narrow = build("n", {**BULB, "light": {"color": False, "brightness": False}})
+    check("a lamp can be configured dumber than it is",
+          set(narrow.capabilities()) == {"state_on", "color_temp"}, narrow.capabilities())
+
+    # Commands from another thread run on the bulb's loop and read back.
+    import threading
+    fake = FakeBulb()
+    bulb, queue = bulb_with(fake)
+    loop = asyncio.new_event_loop()
+    threading.Thread(target=loop.run_forever, daemon=True).start()
+    bulb.loop = loop
+    ok = bulb.command({"brightness": 40})
+    check("a command from a web request is carried out and read back",
+          ok is True and fake.light.calls == [("brightness", 40)]
+          and queue[-1][0]["brightness"] == 40.0, (ok, fake.light.calls, queue[-1:]))
+    ok = bulb.command({"hue": 240, "saturation": 80})
+    check("hue and saturation go out together with the brightness",
+          ok and fake.light.calls[-1] == ("hsv", 240, 80, 40)
+          and queue[-1][0]["color_mode"] == "color", fake.light.calls)
+    ok = bulb.command({"state_on": "toggle"})
+    check("toggle reads the bulb's state", ok and fake.is_on is False and queue[-1][0]["state_on"] == 0.0)
+    devices = Devices({"bath": BULB})
+    devices._devices["bath"] = bulb
+    sent = devices.dispatch([{"target": "bath", "command": "on"}])
+    check("a remote's or an automation's 'on' reaches a bulb", sent == 1 and fake.is_on is True)
+    loop.call_soon_threadsafe(loop.stop)
+    check("the bulb is recorded on change, field by field",
+          {"state_on", "brightness", "reachable"} <= bulb.on_change_fields()
+          and bulb.mode_of("color_temp") == "white" and bulb.mode_of("brightness") is None)
+
+
+def test_step_line():
+    section("change-only series")
+    from app.api.dashboard import step_line
+    line = step_line([("2026-01-01 10:00:00", 50)], 30, "2026-01-01 09:00:00",
+                     "2026-01-01 12:00:00")
+    check("the value before the window starts the line and the last one ends it",
+          line["t"] == ["2026-01-01 09:00:00", "2026-01-01 10:00:00", "2026-01-01 12:00:00"]
+          and line["v"] == [30.0, 50.0, 50.0] and line["step"], line)
+    line = step_line([("2026-01-01 11:00:00", 3000)], 2700, "2026-01-01 09:00:00",
+                     "2026-01-01 12:00:00",
+                     modes=[("2026-01-01 10:00:00", "color"), ("2026-01-01 11:00:00", "white")],
+                     mode_before="white", want="white")
+    check("colour_temp breaks while the bulb is in colour mode",
+          line["v"] == [2700.0, None, 3000.0, 3000.0], line)
+    line = step_line([], 2700, "a", "b", modes=[], mode_before="color", want="white")
+    check("…and does not start with a stale value in colour mode", line["t"] == [], line)
+
+
 def main():
     print("Device interface checks")
     for test in (test_ble, test_dht, test_zigbee, test_derive, test_config_errors,
-                 test_commands, test_remote, test_world):
+                 test_commands, test_remote, test_world, test_tapo, test_step_line):
         test()
     failed = [name for name, passed, _ in RESULTS if not passed]
     print(f"\n{len(RESULTS) - len(failed)}/{len(RESULTS)} checks passed")

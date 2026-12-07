@@ -356,6 +356,9 @@ async function buildPlots(cfg, devices) {
           line: {
             color: colors[pair.node],
             dash: DASHES[fieldOrder.indexOf(pair.field) % DASHES.length],
+            // Recorded on change only (a bulb's state): a value holds until
+            // the next one, and null breaks the line (the other colour mode).
+            ...(line.step ? { shape: "hv" } : {}),
           },
         });
       }

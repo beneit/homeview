@@ -108,12 +108,15 @@ def config():
     Only the ``dashboard`` block, the timezone, and per device what the UI
     needs to label things -- names, roles and, per field, the unit as it
     should be shown and as written in devices.json, the quantity that unit
-    measures, and the kind of value (number, bool, onoff, ...).
+    measures, the kind of value (number, bool, onoff, ...), whether it is
+    recorded on change only (drawn as steps), and for a field that only
+    exists in one mode of the device, that mode.
     """
     svc = services()
     devices = {}
     for node, cfg in svc.device_config.items():
-        measurements = cfg.get("measurements") or {}
+        interface = svc.devices.get(node)
+        on_change = interface.on_change_fields() if interface is not None else set()
         fields = {}
         for field, kind in (svc.catalog.get(node) or {}).items():
             unit = field_unit(cfg, field)
@@ -125,8 +128,13 @@ def config():
                 "quantity": quantity_label(unit),
                 "kind": kind,
                 # Computed by the device's interface rather than reported.
-                "derived": is_derived(field),
+                "derived": is_derived(field) or field == "power" and cfg.get("type") == "tapo",
+                # Written only when it changes: a step function.
+                "on_change": field in on_change,
             }
+            mode = interface.mode_of(field) if interface is not None else None
+            if mode:
+                fields[field]["mode"] = mode
         entry = {key: cfg[key] for key in _DEVICE_PUBLIC_KEYS if key in cfg}
         entry["name"] = cfg.get("name", node)
         entry["fields"] = fields

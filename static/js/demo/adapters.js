@@ -68,10 +68,12 @@ async function readNode(ctx, node, fields, limits = {}) {
         const before = values[field];
         values[field] = { value, time: Math.max(held.time, before ? before.time : 0) };
       };
+      const typicalOff = (ctx.w.actuators.switches[node] || {}).typical_off || {};
       set("state_on", held.state === "ON" ? 1 : 0);
       for (const field of ["power", "current"]) {
         const now = values[field] ? values[field].value : 0;
-        set(field, held.state === "ON" ? (replayedOn ? now : typical[field] || 0) : 0);
+        // Off, a bulb still draws standby power (typical_off); a plug nothing.
+        set(field, held.state === "ON" ? (replayedOn ? now : typical[field] || 0) : typicalOff[field] || 0);
       }
     }
   }
@@ -215,6 +217,10 @@ export async function sensors() {
  * ------------------------------------------------------------------ */
 
 const TELEMETRY = [
+  ["brightness", (v) => `${v.toFixed(0)} %`],
+  ["color_temp", (v) => `${v.toFixed(0)} K`],
+  ["hue", (v) => `hue ${v.toFixed(0)}°`],
+  ["saturation", (v) => `sat ${v.toFixed(0)} %`],
   ["power", (v) => `${v.toFixed(1)} W`],
   ["voltage", (v) => `${v.toFixed(0)} V`],
   ["energy", (v) => `${v.toFixed(2)} kWh`],
@@ -227,8 +233,11 @@ async function actuatorEntry(ctx, node) {
   const readings = await readNode(ctx, node, Object.keys(device.fields));
   const times = Object.values(readings).map((r) => r.time).filter((t) => t !== null);
   const lastSeen = times.length ? Math.max(...times) : null;
+  const bulb = device.bulb || null;
   // ZigbeeClient.is_online(node, stale_after): silence that long is offline.
-  const online = lastSeen === null ? null : (ctx.now - lastSeen) / 1000 < ctx.w.actuators.stale_after_sec;
+  // A bulb is polled (the demo's are always reachable); it records on change only.
+  const online = bulb ? true
+    : lastSeen === null ? null : (ctx.now - lastSeen) / 1000 < ctx.w.actuators.stale_after_sec;
   let state = "unknown";
   if (online === false) state = "offline";
   else if (readings.state_on && readings.state_on.value !== null) {
@@ -236,7 +245,10 @@ async function actuatorEntry(ctx, node) {
     state = v === 1 ? "on" : v === 0 ? "off" : "unknown";
   }
   const telemetry = [];
+  const mode = readings.color_mode ? readings.color_mode.value : null;
   for (const [field, fmt] of TELEMETRY) {
+    if (field === "color_temp" && mode === "color") continue;
+    if ((field === "hue" || field === "saturation") && mode === "white") continue;
     const r = readings[field];
     if (r && typeof r.value === "number") telemetry.push(fmt(r.value));
   }
@@ -245,8 +257,17 @@ async function actuatorEntry(ctx, node) {
   return {
     entry: {
       node, name: device.name, switch: state, telemetry, last_seen: lastSeen === null ? null : lastSeen / 1000,
+      type: device.type, feature: device.type === "tapo" ? "tapo" : "zigbee",
       reachable: online !== false,
-      capabilities: device.fields.state_on ? { state_on: { kind: "onoff" } } : {},
+      capabilities: bulb ? bulb.capabilities : device.fields.state_on ? { state_on: { kind: "onoff" } } : {},
+      state: snapshot,
+      // app/api/actuators._bulb_details, with made-up details; the firmware
+      // button is greyed out (no TP-Link cloud in the demo).
+      ...(bulb ? {
+        warnings: [], details: bulb.details, settings: bulb.settings,
+        firmware: { version: "1.0.9", cloud: false, latest: null, update_available: false, updating: false },
+        unreachable_since: null, updating: false,
+      } : {}),
     },
     raw: { node, name: device.name, role: device.role, online, last_seen: lastSeen === null ? null : lastSeen / 1000, state: snapshot },
   };
@@ -506,10 +527,35 @@ export async function series(params) {
     const wanted = fields.filter((f) => device.fields[f] && node.fields.includes(f));
     if (!wanted.length || until <= from) return entry;
     try {
+      // Fields recorded on change only (a bulb's): a step line from the
+      // value in force at the window's start to its end, never aggregated
+      // (app/api/dashboard.step_line; the demo's bulbs stay in white mode,
+      // so the colour-mode breaks are not needed here).
+      const stepped = wanted.filter((f) => device.fields[f].on_change);
+      if (stepped.length) {
+        const raw = await replay.window(node.node, stepped, from, until);
+        const before = await replay.latest(node.node, stepped, from);
+        for (const field of stepped) {
+          const t = [];
+          const v = [];
+          if (before[field]) { t.push(from); v.push(before[field].value); }
+          t.push(...raw[field].t);
+          v.push(...raw[field].v);
+          const last = [...v].reverse().find((x) => x !== null);
+          if (last !== undefined) { t.push(until); v.push(last); }
+          if (!t.length) continue;
+          entry.fields[field] = {
+            t: t.map((ms) => replay.localString(ms, ctx.tz)),
+            v: v.map((x) => (x === null ? null : round(x, 4))),
+            step: true,
+          };
+        }
+      }
+      const plain = wanted.filter((f) => !device.fields[f].on_change);
       // The coarsest resolution that still gives `points` over the span.
       const source = agg && agg >= ctx.s.data.coarse_step ? replay.coarseWindow : replay.window;
-      const data = await source(node.node, wanted, from, until);
-      for (const field of wanted) {
+      const data = plain.length ? await source(node.node, plain, from, until) : {};
+      for (const field of plain) {
         let line = data[field];
         if (ctx.fx.touches(node.node, field)) {
           line = { t: line.t, v: line.v.map((v, i) => (v === null ? null : v + ctx.fx.offset(node.node, field, line.t[i], v))) };

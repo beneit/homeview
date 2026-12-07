@@ -35,6 +35,8 @@
 #              other way round (contact = true means open).
 #    plug      Zigbee smart plug, role actuator. Whatever is plugged in (lamp,
 #              heater, dehumidifier, ...) is described by its `data:` block.
+#    bulb      Tapo smart bulb (L430C, Wi-Fi), role actuator. Its power is
+#              derived from its state (app/devices/tapo/power.py).
 #    remote    Zigbee scene remote with button `actions`. Supported by
 #              build_demo.py, not simulated (see the example at the end).
 #
@@ -73,6 +75,8 @@
 #                          effect for plugs switched in the browser. The
 #                          simulation uses the physics instead.
 #    Every plug's power heats the room it is in.
+#    bulb      switch: automation (only the automations switch it)
+#              brightness: %, color_temp: K   the white setting it shines in
 #
 #  Floorplan
 #  ---------
@@ -327,6 +331,19 @@ areas:
         name: Shop lamp 4
         floorplan: {at: [540, 790], icon: lamp, label: Lamp 4}
         data: *shop_lamp
+      window_light_left:
+        kind: bulb
+        name: Window light left
+        floorplan: {at: [160, 870], icon: lamp, label: Window L}
+        data: &window_light
+          switch: automation
+          brightness: 80
+          color_temp: 2700
+      window_light_right:
+        kind: bulb
+        name: Window light right
+        floorplan: {at: [420, 870], icon: lamp, label: Window R}
+        data: *window_light
       plug_counter:
         kind: plug
         name: Counter equipment
@@ -608,10 +625,18 @@ automations:
     actions:
       - {targets: [lamp_shop_1, lamp_shop_2, lamp_shop_3, lamp_shop_4,
                    lamp_storage_1, lamp_storage_2, lamp_storage_3,
-                   lamp_storage_4, lamp_storage_5, lamp_hallway, lamp_office],
+                   lamp_storage_4, lamp_storage_5, lamp_hallway, lamp_office,
+                   window_light_left, window_light_right],
          command: off}
       - {targets: [plug_counter, plug_computer], command: off}
       - {targets: [heater_shop, heater_office, heater_bathroom], command: off}
+
+  window_lights:
+    name: Shop window lights at dusk
+    notes: Two Tapo bulbs in the shop window, on until the night sweep.
+    trigger: {kind: time_of_day, at: "16:00"}
+    actions:
+      - {targets: [window_light_left, window_light_right], command: on}
 
   # ---- shop floor heating ----
   shop_heat_morning:

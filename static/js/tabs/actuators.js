@@ -1,11 +1,15 @@
 /**
- * Actuators tab: a switch per plug, the remotes' last button press, and the
- * automations section below them (js/tabs/automations.js), so an automation
- * and the plugs it drives are on one page.
+ * Actuators tab: a switch per plug and bulb, the remotes' last button press,
+ * and the automations section below them (js/tabs/automations.js), so an
+ * automation and the devices it drives are on one page.
  *
- * State comes from api/actuators, which reads the Zigbee client's cache: it
- * is right whoever switched the plug -- this page, the remote, or the button
- * on the plug -- and costs no database query, so it is polled briskly.
+ * State comes from api/actuators, which reads each device's live view (the
+ * Zigbee client's cache, the web service's poll of the Tapo bulbs): it is
+ * right whoever switched the device -- this page, the remote, the wall
+ * switch, the Tapo app -- and costs no database query, so it is polled briskly.
+ * A bulb also shows its reception, firmware and device settings, warnings
+ * (overheated, not supported) and "unreachable since", and offers a firmware
+ * check/update, greyed out while the bulb has no internet access.
  */
 import * as api from "../api.js";
 import * as ui from "../ui.js";
@@ -44,14 +48,63 @@ export async function mount(container, app) {
     }
     ui.replace(list, data.actuators.map((a) => {
       const pill = h("button", { class: "pill unknown", title: "Switch on or off" }, "…");
-      ui.needs(pill, "actuatorSet", "zigbee");
+      ui.needs(pill, "actuatorSet", a.feature || "zigbee");
       pill.addEventListener("click", () => toggle(a.node, pill));
       const meta = h("div", { class: "meta" });
-      cards[a.node] = { pill, meta };
+      const warn = h("div", { class: "meta warn", hidden: true });
+      const details = h("div", { class: "meta", hidden: true });
+      const firmware = h("button", { class: "btn", hidden: true, style: { marginRight: "10px" } },
+        "Check firmware");
+      firmware.addEventListener("click", () => firmwareAction(a.node, firmware));
+      cards[a.node] = { pill, meta, warn, details, firmware, entry: a };
       return h("div", { class: "card" },
-        h("div", { class: "grow" }, h("div", { class: "name" }, a.name), meta),
-        pill);
+        h("div", { class: "grow" }, h("div", { class: "name" }, a.name), meta, warn, details),
+        firmware, pill);
     }));
+  }
+
+  /** A bulb's extras: warnings, details and the firmware button. */
+  function updateBulb(card, entry) {
+    const warnings = [...(entry.warnings || [])];
+    if (entry.updating) warnings.unshift("updating firmware…");
+    else if (entry.switch === "offline" && entry.unreachable_since) {
+      warnings.unshift(`unreachable since ${new Date(entry.unreachable_since * 1000).toLocaleString()}`);
+    }
+    ui.setText(card.warn, warnings.join(" · "));
+    card.warn.hidden = !warnings.length;
+    const details = [entry.details, entry.settings].filter(Boolean).join(" · ");
+    ui.setText(card.details, details);
+    card.details.hidden = !details;
+
+    const fw = entry.firmware || {};
+    card.firmware.hidden = false;
+    card.firmware.textContent = fw.update_available ? `Install ${fw.latest || "update"}` : "Check firmware";
+    card.firmware.dataset.action = fw.update_available ? "install" : "check";
+    ui.needs(card.firmware, "actuatorFirmware", "tapo");
+    if (card.firmware.dataset.busy !== "1" && !card.firmware.classList.contains("unavailable")) {
+      const blocked = fw.cloud === false ? "no internet access, lift the router block to update"
+        : entry.switch === "offline" ? "the bulb is not reachable"
+        : fw.updating ? "updating" : "";
+      card.firmware.disabled = Boolean(blocked);
+      card.firmware.title = blocked || (fw.update_available
+        ? `Install firmware ${fw.latest} (the bulb restarts)` : "Ask TP-Link for newer firmware");
+    }
+  }
+
+  async function firmwareAction(node, button) {
+    const action = button.dataset.action || "check";
+    if (action === "install" && !window.confirm("Install the new firmware? The bulb restarts and " +
+      "is unreachable for a few minutes.")) return;
+    ui.setText(feedback, "");
+    await ui.busy(button, async () => {
+      try {
+        const result = await api.post("actuatorFirmware", { target: node, action });
+        ui.setText(feedback, result.message);
+        update(result.actuator);
+      } catch (e) {
+        ui.setText(feedback, `Firmware: ${ui.errorText(e)}`);
+      }
+    });
   }
 
   function update(entry) {
@@ -63,6 +116,7 @@ export async function mount(container, app) {
       if (entry.switch === "offline") card.pill.disabled = true;
     }
     ui.setText(card.meta, [...entry.telemetry, ui.ago(entry.last_seen)].join(" · "));
+    if (entry.type === "tapo") updateBulb(card, entry);
   }
 
   function renderRemotes(remotes) {
@@ -100,8 +154,8 @@ export async function mount(container, app) {
       ui.showBanner(connection, `⚠ Could not load the actuators: ${ui.errorText(e)}`);
       return;
     }
-    ui.showBanner(connection, data.connected ? "" :
-      "⚠ Not connected to Zigbee2MQTT — control and status are unavailable.");
+    ui.showBanner(connection, data.connected || data.zigbee === false ? "" :
+      "⚠ Not connected to Zigbee2MQTT — control and status of the Zigbee devices are unavailable.");
     const key = JSON.stringify([data.actuators.map((a) => [a.node, a.name]), data.remotes.length]);
     if (key !== structure) {
       structure = key;

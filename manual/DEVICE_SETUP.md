@@ -353,6 +353,7 @@ What each kind of device can deliver:
 | `zigbee` / `plug` | `app/devices/zigbee/plug.py` | `state_on`, plus whatever the plug sends (`power`, `current`, `voltage`, `energy`, `linkquality`, ...) |
 | `zigbee` / `contact` | `app/devices/zigbee/contact.py` | whatever the sensor sends (`contact`, `battery`, ...) |
 | `zigbee` / `scene_switch` | `app/devices/zigbee/remote.py` | `action` (empty actions are dropped), `battery`, `linkquality` |
+| `tapo` / `light` | `app/devices/tapo/bulb.py` | `state_on`, `brightness`, `color_mode`, `color_temp`, `hue`, `saturation`, `power` (derived), plus `reachable` (always) |
 
 For Zigbee devices the field names are the ones Zigbee2MQTT shows (step 5 of
 section 3), except `state`, which is `state_on`.
@@ -480,6 +481,93 @@ consumption later.
     "actions": { ... see section 5 ... }
 }
 ```
+
+### A Tapo smart bulb (L430C)
+
+Tapo bulbs are on Wi-Fi, not Zigbee. homeview talks to them over the local
+network with python-kasa, with your TP-Link (Tapo app) account.
+
+1. **Set the bulb up in the Tapo app** as usual (it needs the app once to
+   join your Wi-Fi).
+2. **Fix its IP in the router** (DHCP reservation). The IP is the bulb's `id`.
+3. **Install python-kasa** on the Pi: `pip install -r requirements-optional.txt`.
+4. **Add the account** to `config/dashboard.json` (the template has
+   placeholders):
+
+   ```json
+   "tapo": {"username": "you@example.com", "password": "..."}
+   ```
+
+5. **Find the bulb and its device id**: `python util/tapo_test.py 192.168.178.41`
+   prints the model, `device_id`, state and capabilities.
+6. **Add the entry** to `config/devices.json` and restart both services:
+
+```json
+"bath_back_right": {
+    "name": "Bad hinten rechts",
+    "role": "actuator",
+    "type": "tapo",
+    "device_class": "light",
+    "id": "192.168.178.41",
+    "device_id": "8023B3C3C253FE85A4978AD78598F7BF25BDB91C",
+    "read_interval_sec": 10,
+    "measurements": {
+        "state_on": "onoff",
+        "brightness": "%",
+        "color_mode": "category",
+        "color_temp": "K",
+        "hue": "deg",
+        "saturation": "%",
+        "power": "W"
+    },
+    "light": {"brightness": true, "color_temp": [2500, 6500], "color": true},
+    "device_settings": {
+        "auto_update": false,
+        "power_on": "last_state",
+        "circadian": false,
+        "dynamic_effects": false
+    }
+}
+```
+
+| Field | Required | Meaning |
+|---|---|---|
+| `id` | yes | The bulb's IP |
+| `device_id` | no | Checked on every connect: if the IP now belongs to another bulb, that is reported instead of switching the wrong lamp |
+| `read_interval_sec` | no | Poll period, default 10 s |
+| `light` | no | What may be controlled. `brightness: false` = on/off only; `color_temp: [min, max]` limits the white range (e.g. `[2700, 4000]`); `color: false` = no colour. Missing keys follow what the bulb can do |
+| `device_settings` | no | Written to the bulb on every connect when it differs. `auto_update: false` is the default for every bulb. `circadian` and `dynamic_effects` are shown, not enforced (the L430C ignores the write): switch them off in the Tapo app |
+
+**What is recorded.** The bulb is polled every `read_interval_sec`, and read
+back right after every command. A record is written only when something
+changed (and once at startup), so a bulb switched 15 times a day writes about
+15 points; plots draw these fields as steps. `color_mode` is `white` or
+`color`: in white mode `color_temp` is recorded, in colour mode `hue` and
+`saturation` (the other mode's fields are left out, and the plot breaks the
+line). `reachable` (1/0) is always recorded.
+
+**Switched off at the wall** is normal: the bulb is unreachable, and for the
+app that is an off bulb (`state_on` 0, `power` 0, `reachable` 0), written once.
+After a power cut the bulb answers again about 3 s after the light comes on.
+**Reachable but not usable** (wrong account, unsupported firmware, an IP that
+now belongs to another bulb) is logged as an error and shown on the bulb in
+the Actuators tab with a hint.
+
+**Power** has no meter: it is computed from the state by a per-model table
+(`app/devices/tapo/power.py`, measured with `util/bulb_power_calibration.py`).
+For the L430C: 0 W unreachable, 0.47 W off, and when on
+`0.615 W + slope × brightness %`, the slope depending on the colour
+temperature (0.027–0.035 W/%, highest at 3500 K) or, in colour mode, the
+saturation (0.026 W/% at 0 % down to 0.020 W/% at 100 %). At 100 % that is
+3.3–4.1 W in white, 2.6–3.2 W in colour. A model without a table records no
+power.
+
+**Cloud and firmware.** Block the bulbs' internet access in the router once
+they work: they keep reaching TP-Link's cloud otherwise, and this cannot be
+switched off on the bulb. Firmware is updated deliberately: the Actuators tab
+has a "Check firmware" button per bulb, which needs the bulb's internet access
+(greyed out with "no internet access" while it is blocked). During an update
+the bulb restarts and shows "updating" instead of "unreachable".
 
 ---
 

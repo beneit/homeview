@@ -623,9 +623,69 @@ def test_system():
               r.status_code == 404 and r.get_json()["ok"] is False)
 
 
+# ---------------------------------------------------------------------- #
+#  Tapo bulbs                                                            #
+# ---------------------------------------------------------------------- #
+def test_bulbs():
+    section("bulbs")
+    from app.devices import Devices
+    bulb_cfg = {"name": "Bath", "role": "actuator", "type": "tapo", "device_class": "light",
+                "id": "192.0.2.41", "bucket": "sensor_data_bath",
+                "measurements": {"state_on": "onoff", "brightness": "%",
+                                 "color_mode": "category", "color_temp": "K",
+                                 "hue": "deg", "saturation": "%", "power": "W"}}
+    devices_cfg = {**DEVICES, "bath": bulb_cfg}
+    catalog = field_catalog(devices_cfg)
+    zigbee = FakeZigbee()
+    devices = Devices(devices_cfg, zigbee_client=zigbee)
+    bulb = devices.get("bath")
+    bulb.state = {"is_on": True, "brightness": 60, "color_temp": 2700, "hue": 0,
+                  "saturation": 0, "model": "L430C"}
+    bulb.reachable, bulb.last_seen = True, time.time()
+    bulb.info = {"model": "L430C", "rssi": -61, "firmware": "1.0.9", "cloud": False,
+                 "auto_update": False, "power_on": "last_state", "overheated": True}
+    with tempfile.TemporaryDirectory() as tmp:
+        path = os.path.join(tmp, "automations.json")
+        store.save([], path)
+        world = WorldState(devices_cfg, zigbee_client=zigbee, devices=devices)
+        svc = api.Services(
+            dashboard_config=DASHBOARD, device_config=devices_cfg, zigbee_client=zigbee,
+            devices=devices, world=world,
+            automation_store=store.AutomationStore(path, devices_cfg, catalog),
+            catalog=catalog, root=tmp, assets_dir=tmp)
+        app = Flask(__name__)
+        api.register(app, svc)
+        client = app.test_client()
+
+        body = client.get("/api/actuators").get_json()
+        entry = next((a for a in body["actuators"] if a["node"] == "bath"), None)
+        check("a bulb is listed with the actuators", entry is not None, body["actuators"])
+        check("…switched on, with brightness, colour temperature and power",
+              entry["switch"] == "on" and entry["telemetry"][:2] == ["60 %", "2700 K"]
+              and any(bit.endswith(" W") for bit in entry["telemetry"]), entry)
+        check("…its warnings, details and firmware state",
+              entry["warnings"] == ["overheated"] and "-61 dBm" in entry["details"]
+              and entry["firmware"]["cloud"] is False and entry["feature"] == "tapo", entry)
+
+        fields = client.get("/api/config").get_json()["devices"]["bath"]["fields"]
+        check("the config marks a bulb's fields as recorded on change",
+              fields["brightness"]["on_change"] and fields["power"]["derived"]
+              and fields["color_temp"]["mode"] == "white"
+              and not client.get("/api/config").get_json()["devices"]["plug_1"]["fields"]["power"]["on_change"],
+              fields)
+        check("the world state reads a bulb from its live view",
+              world.read("bath", "brightness").value == 60.0, world.read("bath", "brightness"))
+
+        r = client.post("/api/actuators/set", json={"target": "bath", "command": "on"})
+        check("without python-kasa or an account, a bulb is a 503 naming tapo",
+              r.status_code == 503 and r.get_json()["feature"] == "tapo", r.get_json())
+        r = client.post("/api/actuators/firmware", json={"target": "plug_1", "action": "check"})
+        check("a plug has no firmware button", r.status_code == 400, r.get_json())
+
+
 def main():
     print("API checks")
-    for test in (test_shell_routes, test_series, test_sensors, test_actuators,
+    for test in (test_shell_routes, test_series, test_sensors, test_actuators, test_bulbs,
                  test_automation_list, test_editor_catalog_and_preview,
                  test_editor_save, test_error_fields, test_system):
         test()

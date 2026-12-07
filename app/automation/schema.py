@@ -54,10 +54,10 @@ import re
 # Field value kinds. They decide which operators and which editor widget apply.
 # Defined with the devices (app/devices/fields.py), which produce the values.
 from app.devices.fields import (  # noqa: E402
-    KIND_BOOL, KIND_EVENT, KIND_NUMBER, KIND_ONOFF, KIND_STRING,
+    KIND_BOOL, KIND_CATEGORY, KIND_EVENT, KIND_NUMBER, KIND_ONOFF, KIND_STRING,
 )
 
-DISCRETE_KINDS = (KIND_BOOL, KIND_ONOFF, KIND_STRING, KIND_EVENT)
+DISCRETE_KINDS = (KIND_BOOL, KIND_ONOFF, KIND_STRING, KIND_CATEGORY, KIND_EVENT)
 
 DAYS = ("mon", "tue", "wed", "thu", "fri", "sat", "sun")
 ALL_DAYS = list(DAYS)
@@ -77,7 +77,8 @@ UNIT_DISPLAY = {
     "C": "\u00b0C",
     "%RH": "%",
     "g/m3": "g/m\u00b3",
-    "bool": "", "onoff": "", "event": "", "string": "", "text": "",
+    "bool": "", "onoff": "", "event": "", "string": "", "text": "", "category": "",
+    "deg": "°",
     "count": "", "lqi": "", "12BitADC": "", "0/1": "",
 }
 
@@ -107,6 +108,8 @@ UNIT_QUANTITIES = {
     "count": "Count",
     "0/1": "On/off",
     "onoff": "On/off",
+    "K": "Colour temperature",
+    "deg": "Hue",
 }
 
 # device_class -> default labels for a boolean field. "false" on its own is

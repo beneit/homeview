@@ -45,6 +45,7 @@ EXTENSION_KEY = "homeview"
 FEATURE_REASONS = {
     "influx": "InfluxDB is not reachable",
     "zigbee": "not connected to Zigbee2MQTT",
+    "tapo": "python-kasa is not installed or the Tapo account is missing",
     "write_config": "the config directory is not writable",
     "system": "system control is not available",
     "models_runtime": "models are not available yet",
@@ -110,7 +111,7 @@ class Services:
                               if v.get("role", "sensor") == "sensor"}
         self.actuator_config = {k: v for k, v in self.device_config.items()
                                 if v.get("role") == "actuator"
-                                and v.get("type") == "zigbee"}
+                                and v.get("type") in ("zigbee", "tapo")}
         self.remote_config = {k: v for k, v in self.device_config.items()
                               if v.get("role") == "remote"
                               and v.get("type") == "zigbee"}
@@ -148,6 +149,19 @@ class Services:
     def zigbee_ok(self):
         return self.zigbee_client is not None and bool(self.zigbee_client.connected)
 
+    def tapo_ok(self):
+        return self.devices.tapo_ok()
+
+    def transport_ok(self, node):
+        """Can the device be reached through its transport right now?
+        Returns the missing feature's name, or None."""
+        kind = (self.device_config.get(node) or {}).get("type")
+        if kind == "zigbee" and not self.zigbee_ok():
+            return "zigbee"
+        if kind == "tapo" and not self.tapo_ok():
+            return "tapo"
+        return None
+
     def config_writable(self):
         path = getattr(self.automation_store, "path", None)
         if not path:
@@ -162,6 +176,7 @@ class Services:
         return {
             "influx": self.influx_ok(),
             "zigbee": self.zigbee_ok(),
+            "tapo": self.tapo_ok(),
             "write_config": self.config_writable(),
             "system": True,
             "models_runtime": False,
@@ -172,6 +187,7 @@ class Services:
         checks = {
             "influx": self.influx_ok,
             "zigbee": self.zigbee_ok,
+            "tapo": self.tapo_ok,
             "write_config": self.config_writable,
             "system": lambda: True,
         }

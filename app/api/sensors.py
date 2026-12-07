@@ -33,7 +33,7 @@ STALE_MINUTES = 15
 
 # Units after which a value reads better bare.
 _BARE_UNITS = ("bool", "count", "lqi", "12BitADC", "onoff", "event",
-               "string", "text")
+               "string", "text", "category")
 
 
 def battery_value(readings, measurements):

@@ -168,7 +168,8 @@ async def main():
     # One interface per device (app/devices/): they translate the native
     # payloads into records for the writer, run the polling loops and the
     # remotes' button mappings, and carry out commands.
-    devices = Devices(DEVICE_CONFIG, zigbee_client=zigbee_client)
+    devices = Devices(DEVICE_CONFIG, zigbee_client=zigbee_client,
+                      tapo_account=DASHBOARD_CONFIG.get("tapo"))
     devices.log_errors()
     devices.attach(data_queue, loop)
 

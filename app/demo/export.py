@@ -199,7 +199,7 @@ class Demo:
         self.sensors = {k: v for k, v in self.devices.items()
                         if v.get("role", "sensor") == "sensor"}
         self.actuators = {k: v for k, v in self.devices.items()
-                          if v.get("role") == "actuator" and v.get("type") == "zigbee"}
+                          if v.get("role") == "actuator" and v.get("type") in ("zigbee", "tapo")}
         self.remotes = {k: v for k, v in self.devices.items()
                         if v.get("role") == "remote" and v.get("type") == "zigbee"}
 
@@ -384,8 +384,15 @@ def write_tracks(demo, node, wide, out):
 
 
 def write_coarse(demo, node, wide, out):
-    """data/coarse/<node>.json: 15-minute means of every numeric field."""
+    """
+    data/coarse/<node>.json: 15-minute means of every numeric field. A field
+    the device records on change only (a bulb's) is a step function: its
+    value per bin is the one in force at the bin's end, carried across bins
+    without a change (the loop wraps, so the first bins carry the last value).
+    """
     kinds = demo.catalog[node]
+    interface = build_device(node, demo.devices[node])
+    on_change = interface.on_change_fields() if interface is not None else set()
     n = demo.loop_sec // COARSE_STEP
     fields = {}
     bins = (wide.index.to_numpy() // COARSE_STEP).astype(int)
@@ -395,11 +402,19 @@ def write_coarse(demo, node, wide, out):
         values = pd.to_numeric(wide[field], errors="coerce")
         if values.notna().sum() == 0:
             continue
-        means = values.groupby(bins).mean()
         column = [None] * n
-        for b, v in means.items():
-            if 0 <= b < n and not math.isnan(v):
-                column[b] = _compact(round(float(v), DERIVED_DIGITS))
+        if field in on_change:
+            last = values.groupby(bins).last()
+            current = values.dropna().iloc[-1]
+            for b in range(n):
+                if b in last.index and not math.isnan(last[b]):
+                    current = last[b]
+                column[b] = _compact(round(float(current), DERIVED_DIGITS))
+        else:
+            means = values.groupby(bins).mean()
+            for b, v in means.items():
+                if 0 <= b < n and not math.isnan(v):
+                    column[b] = _compact(round(float(v), DERIVED_DIGITS))
         fields[field] = column
     _write_json(os.path.join(out, "data", "coarse", f"{node}.json"),
                 {"step": COARSE_STEP, "f": fields})
@@ -429,14 +444,23 @@ def switch_history(demo, node, wide):
     if not changes and len(states):
         changes.append([int(states.index[0]), states.iloc[0]])
 
-    typical = {}
+    typical, typical_off = {}, {}
     on = wide[wide["state_on"] == 1]
+    off = wide[wide["state_on"] == 0]
     for field in ("power", "current"):
         if field in on:
             values = pd.to_numeric(on[field], errors="coerce").dropna()
             values = values[values > 0]
             typical[field] = round(float(values.median()), 2) if len(values) else 0
-    return {"changes": changes, "typical": typical}
+        if field in off:
+            # A bulb draws standby power while off; a plug draws nothing.
+            values = pd.to_numeric(off[field], errors="coerce").dropna()
+            if len(values) and float(values.median()) > 0:
+                typical_off[field] = round(float(values.median()), 2)
+    history = {"changes": changes, "typical": typical}
+    if typical_off:
+        history["typical_off"] = typical_off
+    return history
 
 
 def automation_events(demo):
@@ -475,6 +499,8 @@ def bake_world(demo, world, decimals, coarse_fields, switches):
     devices = {}
     for node, cfg in demo.devices.items():
         measurements = cfg.get("measurements") or {}
+        interface = build_device(node, cfg)
+        on_change = interface.on_change_fields() if interface is not None else set()
         fields = {}
         for field, kind in demo.catalog[node].items():
             raw_unit = field_unit(cfg, field)
@@ -482,8 +508,14 @@ def bake_world(demo, world, decimals, coarse_fields, switches):
                 "kind": kind,
                 "unit": display_unit(raw_unit),
                 "bare": (raw_unit in api_sensors._BARE_UNITS) or not raw_unit,
-                "max_age": world.max_age_for(node, field),
+                # A field written on change only holds its value until the
+                # next one: never stale (live, the poll keeps it fresh).
+                "max_age": None if field in on_change else world.max_age_for(node, field),
+                "on_change": field in on_change,
             }
+            mode = interface.mode_of(field) if interface is not None else None
+            if mode:
+                entry["mode"] = mode
             if kind == KIND_BOOL:
                 labels = bool_labels(cfg, field)
                 entry["labels"] = {"true": labels[True], "false": labels[False]}
@@ -498,6 +530,14 @@ def bake_world(demo, world, decimals, coarse_fields, switches):
             "measurements": list(measurements),
             "fields": fields,
         }
+        if cfg.get("type") == "tapo":
+            # What the Actuators tab shows about a real bulb, made up.
+            devices[node]["bulb"] = {
+                "details": f"L430C · {cfg.get('id')} · fw 1.0.9 · -55 dBm",
+                "settings": "auto update: off · after power cut: last state · "
+                            "circadian: off · dynamic effects: off",
+                "capabilities": interface.capabilities(),
+            }
 
     sensor_rows = []
     for node, cfg in demo.sensors.items():

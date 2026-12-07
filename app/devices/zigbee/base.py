@@ -61,6 +61,19 @@ class ZigbeeDevice(Device):
         """Called by the hub for every message (on the MQTT network thread)."""
         self.emit(self.to_record(raw))
 
+    #: Silence this long counts as offline if Zigbee2MQTT's availability
+    #: feature is off.
+    STALE_AFTER_SECONDS = 15 * 60
+
+    def live(self):
+        client = self.hub.zigbee_client if self.hub is not None else None
+        if client is None:
+            return None
+        snap = client.snapshot(self.node)
+        return {"record": self.to_record(snap["state"]),
+                "online": client.is_online(self.node, stale_after=self.STALE_AFTER_SECONDS),
+                "last_seen": snap["last_seen"], "info": {}}
+
     # ------------------------------------------------------------------ #
     #  Control                                                           #
     # ------------------------------------------------------------------ #

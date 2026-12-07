@@ -61,6 +61,34 @@
             "linkquality": "lqi"
         }
     },
+    "bulb_1": {
+        "name": "REPLACE_WITH_LAMP_NAME",
+        "role": "actuator",
+        "type": "tapo",
+        "device_class": "light",
+        "id": "REPLACE_WITH_BULB_IP",
+        "read_interval_sec": 10,
+        "measurements": {
+            "state_on": "onoff",
+            "brightness": "%",
+            "color_mode": "category",
+            "color_temp": "K",
+            "hue": "deg",
+            "saturation": "%",
+            "power": "W"
+        },
+        "light": {
+            "brightness": true,
+            "color_temp": [2500, 6500],
+            "color": true
+        },
+        "device_settings": {
+            "auto_update": false,
+            "power_on": "last_state",
+            "circadian": false,
+            "dynamic_effects": false
+        }
+    },
     "remote_1": {
         "name": "REPLACE_WITH_REMOTE_NAME",
         "role": "remote",

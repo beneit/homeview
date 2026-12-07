@@ -171,6 +171,68 @@
       "linkquality": "lqi"
     }
   },
+  "window_light_left": {
+    "name": "Window light left",
+    "role": "actuator",
+    "type": "tapo",
+    "device_class": "light",
+    "id": "192.0.2.66",
+    "read_interval_sec": 10,
+    "measurements": {
+      "state_on": "onoff",
+      "brightness": "%",
+      "color_mode": "category",
+      "color_temp": "K",
+      "hue": "deg",
+      "saturation": "%",
+      "power": "W"
+    },
+    "light": {
+      "brightness": true,
+      "color_temp": [
+        2500,
+        6500
+      ],
+      "color": true
+    },
+    "device_settings": {
+      "auto_update": false,
+      "power_on": "last_state",
+      "circadian": false,
+      "dynamic_effects": false
+    }
+  },
+  "window_light_right": {
+    "name": "Window light right",
+    "role": "actuator",
+    "type": "tapo",
+    "device_class": "light",
+    "id": "192.0.2.150",
+    "read_interval_sec": 10,
+    "measurements": {
+      "state_on": "onoff",
+      "brightness": "%",
+      "color_mode": "category",
+      "color_temp": "K",
+      "hue": "deg",
+      "saturation": "%",
+      "power": "W"
+    },
+    "light": {
+      "brightness": true,
+      "color_temp": [
+        2500,
+        6500
+      ],
+      "color": true
+    },
+    "device_settings": {
+      "auto_update": false,
+      "power_on": "last_state",
+      "circadian": false,
+      "dynamic_effects": false
+    }
+  },
   "plug_counter": {
     "name": "Counter equipment",
     "role": "actuator",

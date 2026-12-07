@@ -152,10 +152,13 @@ zigbee_client.start()
 atexit.register(zigbee_client.stop)
 
 # The device interfaces: they read the Zigbee cache in the app's terms
-# ("state_on": 1.0, not "state": "ON") and carry out commands. The web service
-# does not start them -- recording is the recorder's job.
-DEVICES = Devices(DEVICE_CONFIG, zigbee_client=zigbee_client)
+# ("state_on": 1.0, not "state": "ON") and carry out commands. Recording is
+# the recorder's job; the web service only polls what has no other live
+# source (the Tapo bulbs), in a thread of its own.
+DEVICES = Devices(DEVICE_CONFIG, zigbee_client=zigbee_client,
+                  tapo_account=DASHBOARD_CONFIG.get("tapo"))
 DEVICES.log_errors()
+DEVICES.start_live()
 
 
 # ---------- LIVE VALUES FOR THE AUTOMATION EDITOR ----------
@@ -184,6 +187,7 @@ def _influx_reader(node, field):
 WORLD = WorldState(
     DEVICE_CONFIG,
     zigbee_client=zigbee_client,
+    devices=DEVICES,
     timezone=TIMEZONE,
     fallback_reader=cached_reader(_influx_reader, ttl=PREVIEW_CACHE_TTL),
 )

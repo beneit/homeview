@@ -37,6 +37,7 @@ const ROUTES = {
   sensors:           { live: "api/sensors",                    demo: adapter("sensors") },
   actuators:         { live: "api/actuators",                  demo: adapter("actuators") },
   actuatorSet:       { live: "api/actuators/set",              method: "POST", demo: adapter("actuatorSet") },
+  actuatorFirmware:  { live: "api/actuators/firmware",         method: "POST", demo: null },
   automations:       { live: "api/automations",                demo: adapter("automations") },
   automationToggle:  { live: "api/automations/{id}/toggle",    method: "POST", demo: adapter("automationToggle") },
   automationRun:     { live: "api/automations/{id}/run",       method: "POST", demo: adapter("automationRun") },

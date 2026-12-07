@@ -269,6 +269,107 @@ def frame_to_series(df, fields):
 
 
 # ---------------------------------------------------------------------- #
+#  Fields recorded on change (a bulb's state): step functions            #
+# ---------------------------------------------------------------------- #
+def frame_points(df, field):
+    """``[(local time string, value)]`` of one field, in time order, raw."""
+    if df is None or "_field" not in df:
+        return []
+    sub = df[df["_field"] == field][["_time", "_value"]].dropna().sort_values("_time")
+    return list(zip(sub["_time"].dt.strftime(_LOCAL_FORMAT), sub["_value"]))
+
+
+def query_last_before(query_api, org, bucket, fields, win):
+    """Each field's last value before the window: ``{field: value}``."""
+    if win["flux_start"] in ("0", 0):
+        return {}
+    field_filter = " or ".join(f'r._field == "{f}"' for f in fields)
+    query = (f'from(bucket: "{bucket}")\n'
+             f'  |> range(start: 0, stop: {win["flux_start"]})\n'
+             f'  |> filter(fn: (r) => {field_filter})\n'
+             f'  |> last()')
+    out = {}
+    for table in query_api.query(query, org=org):
+        for record in table.records:
+            out[record.get_field()] = record.get_value()
+    return out
+
+
+def step_line(points, before, start, stop, modes=None, mode_before=None, want=None):
+    """
+    A change-only series as a step line over the window.
+
+    The value in force at the window's start (the last one before it) is put
+    at the start, and the last value is carried to the window's end, so a
+    lamp that was switched once yesterday still has a line today. For a
+    field that only exists in one mode (``want``: a bulb's colour_temp in
+    "white"), ``modes`` are the mode's changes: the line breaks (a null)
+    where the mode leaves ``want``, instead of carrying a stale value.
+
+    Args:
+        points: ``[(t, value)]`` inside the window, t as local time strings.
+        before: the value before the window, or None.
+        modes: ``[(t, mode)]`` inside the window, or None.
+    Returns:
+        ``{"t": [...], "v": [...], "step": True}``
+    """
+    t_out, v_out = [], []
+
+    def add(t, v):
+        t_out.append(t)
+        v_out.append(None if v is None else round(float(v), 4))
+
+    events = [(t, 1, v) for t, v in points]
+    if modes is not None:
+        events += [(t, 0, m) for t, m in modes]     # a mode change sorts first
+    events.sort(key=lambda e: (e[0], e[1]))
+
+    in_mode = want is None or mode_before in (None, want)
+    current = before if in_mode else None
+    if current is not None:
+        add(start, current)
+    for t, is_value, x in events:
+        if not is_value:
+            now_in = x == want
+            if in_mode and not now_in and t_out:
+                add(t, None)
+                current = None
+            in_mode = now_in
+        elif in_mode:
+            add(t, x)
+            current = x
+    if current is not None and (not t_out or t_out[-1] < stop):
+        add(stop, current)
+    return {"t": t_out, "v": v_out, "step": True}
+
+
+def step_series(query_api, org, bucket, fields, win, local_tz, interface):
+    """``{field: step_line}`` for the change-only fields of one device."""
+    wanted_modes = {f: interface.mode_of(f) for f in fields}
+    query_fields = list(fields)
+    if any(wanted_modes.values()):
+        query_fields.append("color_mode")
+    df = query_api.query_data_frame(org=org, query=build_query(bucket, query_fields, win, None))
+    if isinstance(df, list):
+        df = pd.concat(df) if df else None
+    if df is not None and not df.empty:
+        df["_time"] = pd.to_datetime(df["_time"]).dt.tz_convert(local_tz).dt.tz_localize(None)
+    before = query_last_before(query_api, org, bucket, query_fields, win)
+    bounds = window_strings(win, local_tz)
+    modes = frame_points(df, "color_mode") if "color_mode" in query_fields else None
+    out = {}
+    for field in fields:
+        want = wanted_modes[field]
+        points = [(t, v) for t, v in frame_points(df, field)
+                  if isinstance(v, (int, float)) and not isinstance(v, bool)]
+        line = step_line(points, before.get(field), bounds["start"], bounds["stop"],
+                         modes if want else None, before.get("color_mode"), want)
+        if line["t"]:
+            out[field] = line
+    return out
+
+
+# ---------------------------------------------------------------------- #
 #  Routes                                                                #
 # ---------------------------------------------------------------------- #
 @bp.route("/series")
@@ -285,7 +386,9 @@ def series():
         points  target number of points per line (default from config)
 
     Returns per device ``{node, name, aggregate_seconds, fields: {F: {t, v}}}``
-    and the resolved window (as axis range and as From/To box values).
+    and the resolved window (as axis range and as From/To box values). A
+    field the device records on change only comes as ``{t, v, step: true}``,
+    never aggregated, with the value in force at the window's start.
     """
     svc = services()
     plots_cfg = svc.dash_cfg.get("plots") or {}
@@ -346,10 +449,18 @@ def series():
             "aggregate_seconds": aggregate_seconds(win["span_seconds"], points, interval),
             "fields": {},
         }
+        interface = svc.devices.get(node)
+        on_change = interface.on_change_fields() if interface is not None else set()
+        stepped = [f for f in fields if f in on_change]
+        plain = [f for f in fields if f not in on_change]
         try:
-            df = query_bucket(query_api, svc.influx_org, bucket, fields, win,
-                              points, interval, local_tz)
-            entry["fields"] = frame_to_series(df, fields)
+            if plain:
+                df = query_bucket(query_api, svc.influx_org, bucket, plain, win,
+                                  points, interval, local_tz)
+                entry["fields"] = frame_to_series(df, plain)
+            if stepped:
+                entry["fields"].update(step_series(query_api, svc.influx_org, bucket,
+                                                   stepped, win, local_tz, interface))
         except Exception as e:
             logger.error(f"series query failed for {node}: {e}")
             entry["error"] = str(e)

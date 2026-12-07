@@ -30,6 +30,8 @@ what goes on top of it (`config/floorplan.json`) comes from the YAML.
 | Shop floor | `lamp_shop_2` | Shop lamp 2 | plug | state_on, power, current, voltage, energy, linkquality |
 | Shop floor | `lamp_shop_3` | Shop lamp 3 | plug | state_on, power, current, voltage, energy, linkquality |
 | Shop floor | `lamp_shop_4` | Shop lamp 4 | plug | state_on, power, current, voltage, energy, linkquality |
+| Shop floor | `window_light_left` | Window light left | bulb | state_on, brightness, color_mode, color_temp, hue, saturation, power |
+| Shop floor | `window_light_right` | Window light right | bulb | state_on, brightness, color_mode, color_temp, hue, saturation, power |
 | Shop floor | `plug_counter` | Counter equipment | plug | state_on, power, current, voltage, energy, linkquality |
 | Shop floor | `heater_shop` | Shop heater | plug | state_on, power, current, voltage, energy, linkquality |
 | Storage room | `storage` | Storage room | climate (BLE) | Temperature, Humidity, DewPoint, AbsoluteHumidity, Battery |
@@ -65,7 +67,9 @@ what goes on top of it (`config/floorplan.json`) comes from the YAML.
 - **Close the shop on Saturday** (`shop_closing_saturday`)  
   At 14:15 on Sat → Shop lamp 1, Shop lamp 2, Shop lamp 3, Shop lamp 4 OFF + Counter equipment, Hallway lamp OFF + Shop heater, Bathroom heater OFF
 - **Everything off for the night** (`night_sweep`)  
-  At 21:00 → Shop lamp 1, Shop lamp 2, Shop lamp 3, Shop lamp 4, Storage lamp 1, Storage lamp 2, Storage lamp 3, Storage lamp 4, Storage lamp 5, Hallway lamp, Office lamp OFF + Counter equipment, Office computer OFF + Shop heater, Office heater, Bathroom heater OFF
+  At 21:00 → Shop lamp 1, Shop lamp 2, Shop lamp 3, Shop lamp 4, Storage lamp 1, Storage lamp 2, Storage lamp 3, Storage lamp 4, Storage lamp 5, Hallway lamp, Office lamp, Window light left, Window light right OFF + Counter equipment, Office computer OFF + Shop heater, Office heater, Bathroom heater OFF
+- **Shop window lights at dusk** (`window_lights`)  
+  At 16:00 → Window light left, Window light right ON
 - **Warm up the shop before opening** (`shop_heat_morning`)  
   At 07:00 on Mon, Tue, Wed, Thu, Fri, Sat · if Shop floor Temperature is below 19.5 °C → Shop heater ON
 - **Shop heater on while open and cold** (`shop_heat_on`)  
