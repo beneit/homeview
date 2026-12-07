@@ -160,3 +160,13 @@ class FloorplanStore:
         """
         with self._lock:
             return schema.switch_targets(self._config)
+
+    def lights(self):
+        """Bulbs of ``light`` elements: on/off and the popup's settings."""
+        with self._lock:
+            return schema.light_targets(self._config)
+
+    def mode_groups(self):
+        """Groups of ``modes`` elements: may be switched between their modes."""
+        with self._lock:
+            return schema.mode_groups(self._config)

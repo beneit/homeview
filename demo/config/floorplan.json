@@ -310,32 +310,6 @@
       }
     },
     {
-      "id": "switch_window_light_left",
-      "kind": "switch",
-      "at": [
-        160,
-        870
-      ],
-      "icon": "lamp",
-      "label": "Window L",
-      "bind": {
-        "node": "window_light_left"
-      }
-    },
-    {
-      "id": "switch_window_light_right",
-      "kind": "switch",
-      "at": [
-        420,
-        870
-      ],
-      "icon": "lamp",
-      "label": "Window R",
-      "bind": {
-        "node": "window_light_right"
-      }
-    },
-    {
       "id": "switch_plug_counter",
       "kind": "switch",
       "at": [
@@ -623,6 +597,30 @@
           "field": "Humidity"
         }
       }
+    },
+    {
+      "id": "light_shop_window",
+      "kind": "light",
+      "at": [
+        250,
+        865
+      ],
+      "label": "Shop window",
+      "bind": {
+        "nodes": [
+          "window_light_left",
+          "window_light_right"
+        ]
+      }
+    },
+    {
+      "id": "modes_shop_window",
+      "kind": "modes",
+      "at": [
+        117,
+        640
+      ],
+      "group": "shop_window"
     }
   ]
 }

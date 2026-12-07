@@ -71,6 +71,7 @@ from app.automation.store import AutomationStore  # noqa: E402
 from app.floorplan import live as floorplan_live  # noqa: E402
 from app.floorplan import schema as floorplan_schema  # noqa: E402
 from app.floorplan.store import FloorplanStore  # noqa: E402
+from app.modes.store import ModeStore  # noqa: E402
 
 logger = logging.getLogger("export")
 
@@ -190,6 +191,15 @@ class Demo:
             if self.floorplan_store.errors:
                 raise ExportError("demo/config/floorplan.json: " +
                                   "; ".join(self.floorplan_store.errors))
+
+        # Groups and their modes. The interfaces are only asked what each
+        # device may be set to; nothing is started.
+        from app.devices import Devices
+        self.interfaces = Devices(self.devices)
+        self.mode_store = ModeStore(os.path.join(config_dir, "modes.json"), self.interfaces)
+        if self.mode_store.errors:
+            raise ExportError("demo/config/modes.json: " + "; ".join(self.mode_store.errors))
+        self.interfaces.modes = self.mode_store
 
         self.settings = _read_json(os.path.join(self.dir, "demo.json"))
         self._check_sections()
@@ -551,7 +561,7 @@ def bake_world(demo, world, decimals, coarse_fields, switches):
             "battery_unit": measurements.get(battery) if battery else None,
         })
 
-    openings, commandable = {}, []
+    openings, commandable, lights, mode_groups = {}, [], [], []
     if demo.floorplan_store is not None:
         config = demo.floorplan_store.snapshot()
         for element in config["elements"]:
@@ -561,6 +571,8 @@ def bake_world(demo, world, decimals, coarse_fields, switches):
                 openings[f"{bind['node']}.{bind['field']}"] = \
                     floorplan_live.open_boolean(cfg, bind["field"])
         commandable = sorted(demo.floorplan_store.commandable())
+        lights = sorted(demo.floorplan_store.lights())
+        mode_groups = sorted(demo.floorplan_store.mode_groups())
 
     return {
         "timezone": demo.timezone,
@@ -582,7 +594,8 @@ def bake_world(demo, world, decimals, coarse_fields, switches):
                        "fields": coarse_fields.get(n, [])}
                       for n, c in demo.devices.items()],
         },
-        "floorplan": {"open_value": openings, "commandable": commandable},
+        "floorplan": {"open_value": openings, "commandable": commandable,
+                      "lights": lights, "mode_groups": mode_groups},
     }
 
 
@@ -605,6 +618,7 @@ def api_documents(demo):
         svc = api.Services(
             dashboard_config=demo.dashboard,
             device_config=demo.devices,
+            devices=demo.interfaces,
             world=world,
             automation_store=demo.automation_store,
             floorplan_store=demo.floorplan_store,
@@ -630,6 +644,9 @@ def api_documents(demo):
             "config": fetch("/api/config"),
             "automations": fetch("/api/automations"),
             "catalog": fetch("/api/automations/catalog"),
+            # Groups and their modes; the browser works out which mode each
+            # is in from the replayed and simulated lamps.
+            "modes": fetch("/api/modes"),
         }
         if demo.floorplan_store is not None:
             docs["floorplan"] = fetch("/api/floorplan")
@@ -758,6 +775,7 @@ def export(demo_dir, out):
     _write_json(os.path.join(out, "data", "config.json"), docs["config"], pretty=True)
     _write_json(os.path.join(out, "data", "automations.json"), docs["automations"], pretty=True)
     _write_json(os.path.join(out, "data", "catalog.json"), docs["catalog"], pretty=True)
+    _write_json(os.path.join(out, "data", "modes.json"), docs["modes"], pretty=True)
     if "floorplan" in docs:
         _write_json(os.path.join(out, "data", "floorplan.json"), docs["floorplan"], pretty=True)
 

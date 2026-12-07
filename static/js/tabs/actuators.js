@@ -14,6 +14,8 @@
 import * as api from "../api.js";
 import * as ui from "../ui.js";
 import * as automations from "./automations.js";
+import * as modes from "./modes.js";
+import { createLightControls, stateFromRecord } from "../widgets/light-controls.js";
 
 const { h } = ui;
 const REFRESH_MS = 2000;
@@ -32,8 +34,10 @@ export async function mount(container, app) {
       "and are executed by recorder.py."),
     remotesBox);
   const automationsBox = h("div");
+  const modesBox = h("div", { style: { marginBottom: "1em" } });
 
-  container.append(ui.title("🔌 Actuators"), connection, list, feedback, remotesSection, automationsBox);
+  container.append(ui.title("🔌 Actuators"), connection, modesBox, list, feedback,
+    remotesSection, automationsBox);
 
   let structure = null;          // node keys the cards were built for
   const cards = {};              // node -> {pill, meta}
@@ -56,10 +60,15 @@ export async function mount(container, app) {
       const firmware = h("button", { class: "btn", hidden: true, style: { marginRight: "10px" } },
         "Check firmware");
       firmware.addEventListener("click", () => firmwareAction(a.node, firmware));
-      cards[a.node] = { pill, meta, warn, details, firmware, entry: a };
-      return h("div", { class: "card" },
+      const dimmable = Object.keys(a.capabilities || {}).some((k) => k !== "state_on");
+      const lightButton = h("button", { class: "btn", hidden: !dimmable, style: { marginRight: "10px" },
+        title: "Brightness and colour" }, "Light ▾");
+      const panel = h("div", { class: "card block", hidden: true, style: { marginTop: "-6px" } });
+      cards[a.node] = { pill, meta, warn, details, firmware, entry: a, panel, controls: null };
+      lightButton.addEventListener("click", () => toggleLight(a.node, lightButton));
+      return [h("div", { class: "card" },
         h("div", { class: "grow" }, h("div", { class: "name" }, a.name), meta, warn, details),
-        firmware, pill);
+        lightButton, firmware, pill), panel];
     }));
   }
 
@@ -91,6 +100,26 @@ export async function mount(container, app) {
     }
   }
 
+  /** Open or close a bulb's brightness and colour controls. */
+  function toggleLight(node, button) {
+    const card = cards[node];
+    card.panel.hidden = !card.panel.hidden;
+    button.textContent = card.panel.hidden ? "Light ▾" : "Light ▴";
+    if (card.panel.hidden || card.controls) return;
+    const entry = card.entry;
+    card.controls = createLightControls({
+      caps: entry.capabilities,
+      state: stateFromRecord(entry.state, { on: entry.switch === "on", reachable: entry.reachable }),
+      onSet: async (cmd) => {
+        const result = await api.post("actuatorSet", { target: node, set: cmd });
+        update(result.actuator);
+      },
+    });
+    if (!api.routeAvailable("actuatorSet")) card.controls.setDisabled("not available in the demo");
+    card.controls.el.style.maxWidth = "520px";
+    card.panel.append(card.controls.el);
+  }
+
   async function firmwareAction(node, button) {
     const action = button.dataset.action || "check";
     if (action === "install" && !window.confirm("Install the new firmware? The bulb restarts and " +
@@ -118,6 +147,11 @@ export async function mount(container, app) {
       else ui.needs(card.pill, "actuatorSet", entry.feature || "zigbee");
     }
     ui.setText(card.meta, [...entry.telemetry, ui.ago(entry.last_seen)].join(" · "));
+    card.entry = entry;
+    if (card.controls) {
+      card.controls.update(stateFromRecord(entry.state,
+        { on: entry.switch === "on", reachable: entry.reachable }), entry.capabilities);
+    }
     if (entry.type === "tapo") updateBulb(card, entry);
   }
 
@@ -129,7 +163,9 @@ export async function mount(container, app) {
           h("span", { style: { fontWeight: 600 } }, r.name)),
         h("div", { class: "meta" },
           `last action: ${r.last_action || "—"} · ${ui.ago(r.last_seen)} · ` +
-          `battery ${r.battery_text} · ${r.mapped} mapped`))));
+          `battery ${r.battery_text} · ${r.mapped} mapped`),
+        (r.buttons || []).length ? h("div", { class: "meta", style: { marginTop: "6px" } },
+          r.buttons.map((b) => h("div", null, h("code", null, b.action), " → ", b.does))) : null)));
   }
 
   async function toggle(node, pill) {
@@ -168,11 +204,13 @@ export async function mount(container, app) {
   }
 
   poller = ui.poll(load, REFRESH_MS);
+  await modes.mount(modesBox);
   await automations.mount(automationsBox, app);
 }
 
 export function unmount() {
   if (poller) poller.stop();
   poller = null;
+  modes.unmount();
   automations.unmount();
 }

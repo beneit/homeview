@@ -15,6 +15,7 @@ from app.automation.state import WorldState, cached_reader, field_catalog
 from app.automation.store import DEFAULT_PATH as AUTOMATIONS_PATH, AutomationStore
 from app.floorplan.store import DEFAULT_PATH as FLOORPLAN_PATH, FloorplanStore
 from app.devices import Devices
+from app.modes.store import DEFAULT_PATH as MODES_PATH, ModeStore
 from app.devices.zigbee.client import ZigbeeClient
 from app.util.influxdb import get_bucket_from_sensor, get_latest_reading
 
@@ -159,6 +160,9 @@ DEVICES = Devices(DEVICE_CONFIG, zigbee_client=zigbee_client,
                   tapo_account=DASHBOARD_CONFIG.get("tapo"))
 DEVICES.log_errors()
 DEVICES.start_live()
+# Groups and their modes (config/modes.json): switched from the app and the
+# floorplan, edited in the Actuators tab. The dispatcher finds it here.
+DEVICES.modes = ModeStore(MODES_PATH, DEVICES)
 
 
 # ---------- LIVE VALUES FOR THE AUTOMATION EDITOR ----------

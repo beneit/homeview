@@ -24,6 +24,8 @@ Document format (config/floorplan.json)::
         {"kind": "door", "at": [198, 443], "angle": 90, "length": 80,
          "hinge": "left", "swing": "in"},
         {"kind": "switch", "at": [458, 68], "bind": {"node": "plug_1"}},
+        {"kind": "light", "at": [860, 80], "bind": {"nodes": ["bulb_1", "bulb_2"]}},
+        {"kind": "modes", "at": [800, 120], "group": "corner"},
         {"kind": "label", "at": [168, 55], "text": "Kitchen"}
       ]
     }
@@ -67,8 +69,11 @@ KIND_WINDOW = "window"
 KIND_DOOR = "door"
 KIND_SWITCH = "switch"
 KIND_LABEL = "label"
+KIND_LIGHT = "light"     # one lamp: one or more bulbs switched and set together
+KIND_MODES = "modes"     # the buttons of a group's modes (config/modes.json)
 
-ELEMENT_KINDS = (KIND_CLIMATE, KIND_WINDOW, KIND_DOOR, KIND_SWITCH, KIND_LABEL)
+ELEMENT_KINDS = (KIND_CLIMATE, KIND_WINDOW, KIND_DOOR, KIND_SWITCH, KIND_LABEL,
+                 KIND_LIGHT, KIND_MODES)
 OPENING_KINDS = (KIND_WINDOW, KIND_DOOR)
 
 # Slots a climate badge can fill. Both optional, at least one required.
@@ -79,6 +84,8 @@ SWINGS = ("in", "out")
 ANCHORS = ("start", "middle", "end")
 SWITCH_ICONS = ("plug", "lamp", "led", "tv", "fan", "heater")
 SWITCH_COMMANDS = ("toggle", "on", "off")
+MODES_LAYOUTS = ("column", "row")
+_GROUP_ID_RE = re.compile(r"^[a-z0-9_]{1,40}$")
 
 # Opening states. Four, not three: see manual/FLOORPLAN.md section 5.
 STATE_CLOSED = "closed"
@@ -317,6 +324,10 @@ def validate_element(obj, device_config=None, catalog=None, viewbox=None,
         _switch(errs, obj, out, device_config, catalog)
     elif kind == KIND_LABEL:
         _label(errs, obj, out)
+    elif kind == KIND_LIGHT:
+        _light(errs, obj, out, device_config)
+    elif kind == KIND_MODES:
+        _modes(errs, obj, out)
 
     if not errs.ok:
         return None, errs.messages
@@ -397,6 +408,46 @@ def _switch(errs, obj, out, device_config, catalog):
         roles=("actuator",))
     out["icon"] = _choice(errs, obj, "icon", SWITCH_ICONS, "plug")
     out["command"] = _choice(errs, obj, "command", SWITCH_COMMANDS, "toggle")
+    out["label"] = _text_or_none(errs, obj, "label")
+
+
+def _light(errs, obj, out, device_config):
+    """
+    ``"bind": {"nodes": ["bulb_1", "bulb_2"]}`` (or ``{"node": "bulb_1"}``):
+    the bulbs of one lamp. No field: a light is its whole state.
+    """
+    bind = obj.get("bind")
+    if not isinstance(bind, dict):
+        errs.add('"bind" must be an object with "nodes" (or "node")')
+        return
+    nodes = bind.get("nodes", [bind["node"]] if "node" in bind else None)
+    if isinstance(nodes, str):
+        nodes = [nodes]
+    if not isinstance(nodes, list) or not nodes or \
+            not all(isinstance(n, str) and n for n in nodes):
+        errs.add('"bind.nodes" must be a non-empty list of device keys')
+        return
+    for node in nodes:
+        cfg = (device_config or {}).get(node) if device_config is not None else {}
+        if cfg is None:
+            errs.add(f'"bind" references unknown or disabled device {node!r}')
+        elif device_config is not None and (cfg.get("role") != "actuator"
+                                             or cfg.get("device_class") != "light"):
+            errs.add(f'"bind": {node!r} is not a light (role actuator, '
+                     f'device_class light)')
+    out["bind"] = {"nodes": list(dict.fromkeys(nodes))}
+    out["label"] = _text_or_none(errs, obj, "label")
+
+
+def _modes(errs, obj, out):
+    """``"group": "corner"``: a group of config/modes.json. Whether it exists
+    is checked with the live payload, where the modes are known."""
+    group = obj.get("group")
+    if not isinstance(group, str) or not _GROUP_ID_RE.match(group):
+        errs.add(f'"group" must be a group id from config/modes.json, got {group!r}')
+        group = None
+    out["group"] = group
+    out["layout"] = _choice(errs, obj, "layout", MODES_LAYOUTS, "column")
     out["label"] = _text_or_none(errs, obj, "label")
 
 
@@ -630,3 +681,18 @@ def switch_targets(config):
         if element.get("kind") == KIND_SWITCH and element.get("bind"):
             targets.add(element["bind"]["node"])
     return targets
+
+
+def light_targets(config):
+    """Every bulb a ``light`` element shows: switched and set from the popup."""
+    targets = set()
+    for element in (config or {}).get("elements", []):
+        if element.get("kind") == KIND_LIGHT and element.get("bind"):
+            targets.update(element["bind"]["nodes"])
+    return targets
+
+
+def mode_groups(config):
+    """Every group a ``modes`` element shows."""
+    return {e["group"] for e in (config or {}).get("elements", [])
+            if e.get("kind") == KIND_MODES and e.get("group")}

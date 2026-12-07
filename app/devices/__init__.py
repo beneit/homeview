@@ -84,6 +84,7 @@ class Devices:
         self._loop = None
         self._devices = {}
         self.errors = []                       # (node, message)
+        self.modes = None                      # app.modes.store.ModeStore, set by the caller
         for node, cfg in self.config.items():
             device = build(node, cfg, self)
             if device is None:

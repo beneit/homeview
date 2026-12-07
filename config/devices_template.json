@@ -106,7 +106,12 @@
             "1_hold":   [{"target": "plug_1", "command": "off"}],
             "2_single": [{"targets": ["plug_1"], "command": "toggle"}],
             "2_double": [{"target": "plug_1", "payload": {"power_on_behavior": "previous"}}],
-            "2_hold":   []
+            "2_hold":   [],
+            "3_single": [{"target": "bulb_1", "command": "toggle"}],
+            "3_double": [{"target": "bulb_1", "set": {"state_on": 1, "brightness": 100, "color_temp": 4000}}],
+            "4_single": [{"group": "corner", "command": "next"}],
+            "4_double": [{"group": "corner", "command": "previous"}],
+            "4_hold":   [{"group": "corner", "mode": "off"}]
         }
     }
 }

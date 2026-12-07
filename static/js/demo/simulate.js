@@ -1,6 +1,7 @@
 /**
- * What a visitor changes in the demo: switching plugs, and the automation
- * list (arm/disarm, reorder, edit). Kept in this browser's localStorage, so
+ * What a visitor changes in the demo: switching plugs and bulbs (with a
+ * bulb's brightness and colour), the automation list (arm/disarm, reorder,
+ * edit) and the groups and their modes. Kept in this browser's localStorage, so
  * it survives a reload; "Reset demo" forgets it.
  *
  * A plug's state is "whoever switched it last": a click here holds until the
@@ -19,7 +20,7 @@ const KEY = "homeview-demo";
 const MAX_COMMANDS = 500;
 
 function fresh() {
-  return { commands: [], automations: null, toggledAt: {} };
+  return { commands: [], automations: null, toggledAt: {}, modes: null, modesVersion: 0 };
 }
 
 function load() {
@@ -89,6 +90,43 @@ export async function command(node, cmd, ms = Date.now()) {
   if (state.commands.length > MAX_COMMANDS) state.commands.splice(0, state.commands.length - MAX_COMMANDS);
   save();
   return next;
+}
+
+/** The light fields a generic command sets: brightness, colour temperature, colour. */
+const LIGHT_FIELDS = ["brightness", "color_temp", "hue", "saturation"];
+
+/**
+ * A generic command for a bulb (the light popup, a mode):
+ * {state_on?, brightness?, color_temp?, hue?, saturation?}. A colour
+ * temperature puts the bulb into white mode, a hue into colour mode.
+ * @returns {Promise<string>} the new on/off state, "ON" or "OFF"
+ */
+export async function setLight(node, generic, ms = Date.now()) {
+  const current = await switchState(node, ms);
+  let next = current && current.state === "ON" ? "ON" : "OFF";
+  const on = generic.state_on;
+  if (on === "toggle") next = next === "ON" ? "OFF" : "ON";
+  else if (on !== undefined && on !== null) next = Number(on) ? "ON" : "OFF";
+  const light = {};
+  for (const field of LIGHT_FIELDS) if (generic[field] !== undefined) light[field] = Number(generic[field]);
+  if ("color_temp" in light) light.color_mode = "white";
+  if ("hue" in light) light.color_mode = "color";
+  state.commands.push({ node, state: next, at: ms, ...(Object.keys(light).length ? { light } : {}) });
+  if (state.commands.length > MAX_COMMANDS) state.commands.splice(0, state.commands.length - MAX_COMMANDS);
+  save();
+  return next;
+}
+
+/**
+ * A bulb's brightness and colour as set here after `since` (the last
+ * replayed change) and up to `ms`, or null when nothing was set.
+ */
+export function lightSince(node, since, ms) {
+  let out = null;
+  const mine = state.commands.filter((c) => c.node === node && c.light && c.at > since && c.at <= ms)
+    .sort((a, b) => a.at - b.at);
+  for (const c of mine) out = { ...(out || {}), ...c.light };
+  return out;
 }
 
 /**
@@ -175,4 +213,25 @@ export function toggledAt(id) {
 export function markToggled(id, ms = Date.now()) {
   state.toggledAt[id] = ms;
   save();
+}
+
+/* ------------------------------------------------------------------ *
+ *  Groups and their modes                                             *
+ * ------------------------------------------------------------------ */
+
+/** The groups as edited in this browser, or null if untouched. */
+export function modes() {
+  return state.modes ? structuredClone(state.modes) : null;
+}
+
+/** Keep `groups` as this browser's config/modes.json. */
+export function saveModes(groups) {
+  state.modes = structuredClone(groups);
+  state.modesVersion = (state.modesVersion || 0) + 1;
+  save();
+}
+
+/** Changes with every edit here (the floorplan rebuilds its buttons on it). */
+export function modesVersion() {
+  return state.modesVersion || 0;
 }

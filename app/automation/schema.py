@@ -517,6 +517,16 @@ def validate_action(action, catalog, errs, index=0):
         errs.add(f"{what} must be an object")
         return None
 
+    if "group" in action:
+        # Switch a group between its modes (config/modes.json). Whether the
+        # group and mode exist is checked where the modes are known: the
+        # web service before saving, the dispatcher when it runs.
+        from app.modes.schema import validate_spec
+        spec, error = validate_spec(action)
+        if spec is None:
+            errs.add(f"{what}: {error}")
+        return spec
+
     if "targets" in action:
         targets = action["targets"]
         if isinstance(targets, str):
@@ -854,20 +864,34 @@ def describe_condition(condition, device_config=None):
     return ""
 
 
-def describe_actions(actions, device_config=None):
+def describe_actions(actions, device_config=None, mode_names=None):
+    """``mode_names(group, mode)`` -> ``(group name, mode name)``, for group
+    actions; ids are shown without it."""
     parts = []
     for action in actions or []:
+        if "group" in action:
+            group, mode = action.get("group"), action.get("mode")
+            names = mode_names(group, mode) if mode_names else None
+            group_name, mode_name = names or (group, mode)
+            if mode is not None:
+                parts.append(f"{group_name}: {mode_name}")
+            else:
+                parts.append(f"{group_name}: {action.get('command', '')} mode"
+                             if action.get("command") in ("next", "previous")
+                             else f"{group_name} OFF")
+            continue
         targets = action.get("targets") or ([action["target"]] if action.get("target") else [])
         names = ", ".join(_display(device_config, t) for t in targets)
-        if "payload" in action:
-            what = ", ".join(f"{k}={v}" for k, v in action["payload"].items())
+        if "payload" in action or "set" in action:
+            what = ", ".join(f"{k}={v}" for k, v in
+                             (action.get("payload") or action.get("set") or {}).items())
         else:
             what = str(action.get("command", "")).upper()
         parts.append(f"{names} {what}".strip())
     return " + ".join(parts) if parts else "(no actions)"
 
 
-def summary(automation, device_config=None):
+def summary(automation, device_config=None, mode_names=None):
     """One grey line under the automation's name in the UI."""
     if not isinstance(automation, dict):
         return ""
@@ -877,4 +901,4 @@ def summary(automation, device_config=None):
         joined = " and ".join(describe_condition(c, device_config) for c in conditions)
         bits.append(f"if {joined}")
     return " · ".join(bits) + " → " + describe_actions(
-        automation.get("actions"), device_config)
+        automation.get("actions"), device_config, mode_names)

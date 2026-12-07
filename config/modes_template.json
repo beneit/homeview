@@ -1,0 +1,68 @@
+{
+    "version": 1,
+    "groups": [
+        {
+            "id": "corner",
+            "name": "REPLACE_WITH_LAMP_NAME",
+            "devices": [
+                "bulb_1"
+            ],
+            "modes": [
+                {
+                    "id": "bright",
+                    "name": "Bright",
+                    "settings": {
+                        "bulb_1": {
+                            "state_on": 1,
+                            "brightness": 100,
+                            "color_temp": 4000
+                        }
+                    }
+                },
+                {
+                    "id": "warm",
+                    "name": "Warm",
+                    "settings": {
+                        "bulb_1": {
+                            "state_on": 1,
+                            "brightness": 60,
+                            "color_temp": 2700
+                        }
+                    }
+                },
+                {
+                    "id": "evening",
+                    "name": "Evening",
+                    "settings": {
+                        "bulb_1": {
+                            "state_on": 1,
+                            "brightness": 30,
+                            "hue": 30,
+                            "saturation": 80
+                        }
+                    }
+                },
+                {
+                    "id": "night",
+                    "name": "Night",
+                    "settings": {
+                        "bulb_1": {
+                            "state_on": 1,
+                            "brightness": 10,
+                            "color_temp": 2500
+                        }
+                    }
+                },
+                {
+                    "id": "off",
+                    "name": "Off",
+                    "settings": {
+                        "bulb_1": {
+                            "state_on": 0
+                        }
+                    }
+                }
+            ]
+        }
+    ]
+}

@@ -15,6 +15,7 @@
 import { ApiError } from "../api.js";
 import * as replay from "./replay.js";
 import * as simulate from "./simulate.js";
+import * as modeRules from "./modes.js";
 
 // WorldState's statuses (app/automation/state.py).
 const OK = "ok";
@@ -74,6 +75,15 @@ async function readNode(ctx, node, fields, limits = {}) {
         const now = values[field] ? values[field].value : 0;
         // Off, a bulb still draws standby power (typical_off); a plug nothing.
         set(field, held.state === "ON" ? (replayedOn ? now : typical[field] || 0) : typicalOff[field] || 0);
+      }
+      // A bulb's brightness and colour as set here (light popup, modes), until
+      // the replay next changes it. Only the fields of its colour mode exist.
+      const light = simulate.lightSince(node, replayed ? replayed.time : 0, ctx.now);
+      if (light) {
+        for (const [field, value] of Object.entries(light)) set(field, value);
+        const mode = (values.color_mode || {}).value;
+        if (mode === "white") { delete values.hue; delete values.saturation; }
+        if (mode === "color") delete values.color_temp;
       }
     }
   }
@@ -298,14 +308,47 @@ function checkCommand(body) {
   return command;
 }
 
-/** POST api/actuators/set {target, command} */
+/** What a device may be set to (app/devices: capabilities()). */
+function capsOf(w, node) {
+  const device = w.devices[node] || {};
+  return device.bulb ? device.bulb.capabilities : device.fields && device.fields.state_on ? { state_on: { kind: "onoff" } } : {};
+}
+
+/** Device.check_command: every field must be one the device takes, in range. */
+function checkGeneric(w, node, generic) {
+  const caps = capsOf(w, node);
+  if (!generic || typeof generic !== "object" || !Object.keys(generic).length) {
+    throw new ApiError(`empty command for ${node}`, { status: 400 });
+  }
+  for (const [key, value] of Object.entries(generic)) {
+    const spec = caps[key];
+    if (!spec) throw new ApiError(`${node} does not accept '${key}' (it accepts ${Object.keys(caps).join(", ")})`, { status: 400 });
+    if (key !== "state_on" && ((spec.min != null && value < spec.min) || (spec.max != null && value > spec.max))) {
+      throw new ApiError(`${node}: ${key} ${value} is outside ${spec.min}..${spec.max}`, { status: 400 });
+    }
+  }
+}
+
+/** Send a generic command to a simulated device: a bulb keeps its settings. */
+async function applyGeneric(w, node, generic) {
+  if ((w.devices[node] || {}).bulb) return simulate.setLight(node, generic);
+  const on = generic.state_on;
+  return simulate.command(node, on === "toggle" ? "toggle" : Number(on) ? "on" : "off");
+}
+
+/** POST api/actuators/set {target, command} or {target, set: {...}} */
 export async function actuatorSet(params, body) {
   const w = await replay.world();
   const target = body && body.target;
   if (!w.actuators.nodes.includes(target)) {
     throw new ApiError(`'${target}' is not an actuator`, { status: 403 });
   }
-  await simulate.command(target, checkCommand(body));
+  if (body.set) {
+    checkGeneric(w, target, body.set);
+    await applyGeneric(w, target, body.set);
+  } else {
+    await simulate.command(target, checkCommand(body));
+  }
   const ctx = await context();
   return { ok: true, sent: 1, actuator: (await actuatorEntry(ctx, target)).entry };
 }
@@ -331,7 +374,7 @@ export async function floorplan() {
         if (extra) limit = limit === null || limit === undefined ? Number(extra) : Math.min(limit, Number(extra));
         reads.push({ ...bind, limit });
       }
-    } else if (element.bind) {
+    } else if (element.bind && element.bind.node) {
       reads.push({ ...element.bind });
     }
   }
@@ -379,14 +422,76 @@ export async function floorplan() {
       }
       element.state = state;
       element.age = age(r);
+    } else if (element.kind === "light") {
+      Object.assign(element, await lightElement(ctx, element.bind.nodes));
+    } else if (element.kind === "modes") {
+      const group = (await groupList()).find((g) => g.id === element.group);
+      if (!group) {
+        Object.assign(element, { state: "unknown", mode: null, modes: [] });
+        continue;
+      }
+      const st = modeRules.groupState(group, await records(ctx, group.devices));
+      Object.assign(element, { state: st.status, mode: st.mode,
+        modes: group.modes.map((m) => ({ id: m.id, name: m.name })) });
+      element.label = element.label || group.name;
     }
   }
+  // An edit of the modes here changes the buttons: rebuild the overlay.
+  base.config_version = `${base.config_version}|demo-${simulate.modesVersion()}`;
   return base;
 }
 
-/** POST api/floorplan/set {target, command} */
+/** app/floorplan/live.light_state: on if any bulb is on, the first one's light. */
+async function lightElement(ctx, nodes) {
+  let shown = null;
+  let onAny = false;
+  const perNode = {};
+  for (const node of nodes) {
+    const rec = await record(ctx, node);
+    if (!rec) { perNode[node] = "unknown"; continue; }
+    const on = Boolean(rec.state_on);
+    perNode[node] = on ? "on" : "off";
+    const light = {};
+    for (const k of ["brightness", "color_mode", "color_temp", "hue", "saturation"]) {
+      if (rec[k] !== undefined && rec[k] !== null) light[k] = rec[k];
+    }
+    if (on && !onAny) { shown = light; onAny = true; } else if (!shown) shown = light;
+  }
+  const states = Object.values(perNode);
+  const state = onAny ? "on" : states.includes("unknown") ? "unknown" : "off";
+  return { state, light: shown || {}, nodes: perNode };
+}
+
+/** POST api/floorplan/set: a switch {target, command}, a lamp {targets, command | set}, a group {group, mode} */
 export async function floorplanSet(params, body) {
   const w = await replay.world();
+  if (body && body.group) {
+    if (!(w.floorplan.mode_groups || []).includes(body.group)) {
+      throw new ApiError(`'${body.group}' has no mode buttons on the floorplan`, { status: 403 });
+    }
+    return modeSet({ group: body.group }, body);
+  }
+  if (body && (body.targets || body.set)) {
+    const targets = body.targets || [body.target];
+    for (const t of targets) {
+      if (!(w.floorplan.lights || []).includes(t)) {
+        throw new ApiError(`'${t}' is not a light on the floorplan`, { status: 403 });
+      }
+    }
+    let generic = body.set;
+    if (generic) targets.forEach((t) => checkGeneric(w, t, generic));
+    else {
+      let command = checkCommand(body);
+      if (command === "toggle") {
+        const ctx = await context();
+        const recs = await records(ctx, targets);
+        command = targets.some((t) => recs[t] && recs[t].state_on) ? "off" : "on";
+      }
+      generic = { state_on: command === "on" ? 1 : 0 };
+    }
+    for (const t of targets) await applyGeneric(w, t, generic);
+    return { ok: true, sent: targets.length };
+  }
   const target = body && body.target;
   if (!w.floorplan.commandable.includes(target)) {
     throw new ApiError(`'${target}' is not a switch on the floorplan`, { status: 403 });
@@ -743,6 +848,15 @@ export async function automationMove(params, body) {
 /** app/automation/schema.describe_actions, for the "Run now" message. */
 function describeActions(ctx, actions) {
   const parts = (actions || []).map((action) => {
+    if (action.group) {
+      const group = (ctx.groups || []).find((g) => g.id === action.group);
+      const gname = group ? group.name : action.group;
+      if (action.mode) {
+        const mode = group && group.modes.find((m) => m.id === action.mode);
+        return `${gname}: ${mode ? mode.name : action.mode}`;
+      }
+      return ["next", "previous"].includes(action.command) ? `${gname}: ${action.command} mode` : `${gname} OFF`;
+    }
     const targets = action.targets || (action.target ? [action.target] : []);
     const names = targets.map((t) => deviceName(ctx, t)).join(", ");
     const what = action.payload
@@ -757,9 +871,14 @@ function describeActions(ctx, actions) {
 export async function automationRun(params) {
   const ctx = await context();
   const { automation } = await findAutomation(params.id);
+  ctx.groups = await groupList();
   const described = describeActions(ctx, automation.actions);
   let sent = 0;
   for (const action of automation.actions || []) {
+    if (action.group) {
+      sent += (await modeSet({ group: action.group }, action).catch(() => ({ sent: 0 }))).sent;
+      continue;
+    }
     if (action.payload || !COMMANDS.includes(String(action.command || "").toLowerCase())) continue;
     for (const target of action.targets || (action.target ? [action.target] : [])) {
       if (!ctx.w.actuators.nodes.includes(target)) continue;
@@ -867,4 +986,210 @@ export async function system() {
     built: build.unix || null,
     update_pending: false,
   };
+}
+
+/* ------------------------------------------------------------------ *
+ *  Groups and their modes (app/api/modes.py)                          *
+ * ------------------------------------------------------------------ */
+
+const LIGHT_KEYS = ["state_on", "brightness", "color_mode", "color_temp", "hue", "saturation"];
+
+/** What a device shows now, for the mode rules: a record, or null when unknown. */
+async function record(ctx, node) {
+  const device = ctx.w.devices[node];
+  if (!device) return null;
+  const fields = LIGHT_KEYS.filter((f) => device.fields[f]);
+  const readings = await readNode(ctx, node, fields);
+  if (!readings.state_on || readings.state_on.value === null) return null;
+  if (readings.state_on.status === OFFLINE) return { state_on: 0 };
+  const out = {};
+  for (const f of fields) if (readings[f].value !== null) out[f] = readings[f].value;
+  return out;
+}
+
+async function records(ctx, nodes) {
+  const out = {};
+  for (const node of nodes) out[node] = await record(ctx, node);
+  return out;
+}
+
+/** The groups: as edited in this browser, else as exported (config/modes.json). */
+async function groupList() {
+  const edited = simulate.modes();
+  if (edited) return edited;
+  const doc = await replay.doc("data/modes.json");
+  return (doc.groups || []).map((g) => ({
+    id: g.id, name: g.name, devices: g.devices.map((d) => d.node), modes: structuredClone(g.modes),
+  }));
+}
+
+function summary(rec) {
+  if (!rec) return { known: false };
+  const out = { known: true, on: Boolean(rec.state_on) };
+  for (const k of LIGHT_KEYS.slice(1)) if (rec[k] !== undefined) out[k] = rec[k];
+  return out;
+}
+
+async function groupEntry(ctx, group) {
+  const recs = await records(ctx, group.devices);
+  const st = modeRules.groupState(group, recs);
+  return {
+    id: group.id, name: group.name,
+    devices: group.devices.map((n) => ({ node: n, name: deviceName(ctx, n), state: summary(recs[n]) })),
+    modes: group.modes, status: st.status, mode: st.mode,
+  };
+}
+
+/** GET api/modes */
+export async function modes() {
+  const ctx = await context();
+  const groups = await groupList();
+  return {
+    ok: true, config_version: `demo-${simulate.modesVersion()}`, errors: [],
+    groups: await Promise.all(groups.map((g) => groupEntry(ctx, g))),
+  };
+}
+
+async function findGroup(id) {
+  const groups = await groupList();
+  const group = groups.find((g) => g.id === id);
+  if (!group) throw new ApiError(`no group '${id}'`, { status: 404 });
+  return { groups, group };
+}
+
+/** POST api/modes/<group>/set {mode} | {command} */
+export async function modeSet(params, body) {
+  const ctx = await context();
+  const { group } = await findGroup(params.group);
+  const spec = body && body.mode != null ? { mode: body.mode } : { command: (body && body.command) || "next" };
+  let planned;
+  try {
+    planned = modeRules.plan(group, spec, await records(ctx, group.devices));
+  } catch (e) {
+    throw new ApiError(e.message, { status: 404 });
+  }
+  for (const [node, generic] of planned.commands) await applyGeneric(ctx.w, node, generic);
+  return { ok: true, sent: planned.commands.length, group: await groupEntry(await context(), group) };
+}
+
+function refuse(message) {
+  throw new ApiError(message, { status: 400 });
+}
+
+/** The store's rules: actuators only, each in at most one group. */
+function checkGroups(w, groups) {
+  const seen = new Set();
+  for (const g of groups) {
+    if (!g.devices.length) refuse(`group '${g.name}': it has no devices`);
+    for (const n of g.devices) {
+      if (!w.actuators.nodes.includes(n)) refuse(`group '${g.name}': ${n} is not an actuator`);
+      if (seen.has(n)) refuse(`group '${g.name}': ${n} is already in another group (a device belongs to at most one)`);
+      seen.add(n);
+    }
+  }
+}
+
+async function currentSettings(nodes) {
+  const ctx = await context();
+  const out = {};
+  for (const n of nodes) {
+    const rec = await record(ctx, n);
+    if (!rec) refuse(`the state of ${n} is not known yet; try again when it has reported`);
+    out[n] = modeRules.settingFromRecord(rec, capsOf(ctx.w, n));
+  }
+  return out;
+}
+
+async function answer(groupId) {
+  const ctx = await context();
+  const group = (await groupList()).find((g) => g.id === groupId);
+  return { ok: true, group: group ? await groupEntry(ctx, group) : null };
+}
+
+/** POST api/modes {name, devices} */
+export async function modeGroupCreate(params, body) {
+  const w = await replay.world();
+  const groups = await groupList();
+  const name = String((body && body.name) || "").trim() || "Group";
+  const id = modeRules.slug(name, new Set(groups.map((g) => g.id)), "group");
+  groups.push({ id, name, devices: [...((body && body.devices) || [])], modes: [] });
+  checkGroups(w, groups);
+  simulate.saveModes(groups);
+  return answer(id);
+}
+
+/** PUT api/modes/<group> {name?, devices?} */
+export async function modeGroupUpdate(params, body) {
+  const w = await replay.world();
+  const { groups, group } = await findGroup(params.group);
+  if (body && body.name != null && String(body.name).trim()) group.name = String(body.name).trim();
+  if (body && Array.isArray(body.devices)) {
+    const added = body.devices.filter((n) => !group.devices.includes(n));
+    const current = await currentSettings(added);
+    for (const mode of group.modes) {
+      const settings = {};
+      for (const n of body.devices) settings[n] = mode.settings[n] || current[n];
+      mode.settings = settings;
+    }
+    group.devices = [...body.devices];
+  }
+  checkGroups(w, groups);
+  simulate.saveModes(groups);
+  return answer(group.id);
+}
+
+/** DELETE api/modes/<group> */
+export async function modeGroupDelete(params) {
+  const groups = (await groupList()).filter((g) => g.id !== params.group);
+  simulate.saveModes(groups);
+  return { ok: true };
+}
+
+/** POST api/modes/<group>/modes {name}: the devices' current state as a new mode */
+export async function modeSave(params, body) {
+  const { groups, group } = await findGroup(params.group);
+  const name = String((body && body.name) || "").trim();
+  if (!name) refuse("a new mode needs a name");
+  const id = modeRules.slug(name, new Set(group.modes.map((m) => m.id)));
+  group.modes.push({ id, name, settings: await currentSettings(group.devices) });
+  simulate.saveModes(groups);
+  return { ...(await answer(group.id)), mode: id };
+}
+
+function findMode(group, id) {
+  const mode = group.modes.find((m) => m.id === id);
+  if (!mode) throw new ApiError(`group '${group.id}' has no mode '${id}'`, { status: 404 });
+  return mode;
+}
+
+/** PUT api/modes/<group>/modes/<mode> {name?} / {refresh: true} */
+export async function modeUpdate(params, body) {
+  const { groups, group } = await findGroup(params.group);
+  const mode = findMode(group, params.mode);
+  if (body && body.refresh) mode.settings = await currentSettings(group.devices);
+  if (body && body.name != null) {
+    if (!String(body.name).trim()) refuse("the name is empty");
+    mode.name = String(body.name).trim();
+  }
+  simulate.saveModes(groups);
+  return answer(group.id);
+}
+
+/** DELETE api/modes/<group>/modes/<mode> */
+export async function modeDelete(params) {
+  const { groups, group } = await findGroup(params.group);
+  group.modes = group.modes.filter((m) => m.id !== params.mode);
+  simulate.saveModes(groups);
+  return answer(group.id);
+}
+
+/** POST api/modes/<group>/modes/<mode>/move {offset} */
+export async function modeMove(params, body) {
+  const { groups, group } = await findGroup(params.group);
+  findMode(group, params.mode);
+  const i = group.modes.findIndex((m) => m.id === params.mode);
+  const j = Math.max(0, Math.min(group.modes.length - 1, i + Number((body && body.offset) || 0)));
+  group.modes.splice(j, 0, group.modes.splice(i, 1)[0]);
+  simulate.saveModes(groups);
+  return answer(group.id);
 }

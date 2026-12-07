@@ -267,6 +267,68 @@
     letter-spacing: 0.02em;
     dominant-baseline: middle;
   }
+  /* -- lights --------------------------------------------------------- */
+  /* A lamp of one or more bulbs. The bulb is filled with the colour the lamp
+     actually shows (set inline from the payload: it is data, not style), and a
+     soft glow behind it grows with the brightness. Off is the switch's grey. */
+  .light { cursor: pointer; }
+  .light .switch-disc { fill: rgba(252, 251, 247, 0.94); }
+  .light-glow { opacity: 0; transition: opacity 300ms ease, fill 300ms ease; pointer-events: none; }
+  .light-bulb {
+    fill: rgba(252, 251, 247, 0.94);
+    stroke: var(--off);
+    stroke-width: 1.6;
+    stroke-linejoin: round;
+    transition: fill 300ms ease, stroke 160ms ease;
+  }
+  .light-base { fill: none; stroke: var(--off); stroke-width: 1.6; stroke-linecap: round; }
+  .light[data-state="on"] .switch-disc { stroke: var(--on); }
+  .light[data-state="on"] .light-bulb { stroke: #5b4a2e; }
+  .light[data-state="on"] .light-glow { opacity: 0.55; }
+  .light[data-state="offline"] .switch-disc,
+  .light[data-state="unknown"] .switch-disc { stroke: var(--warn); stroke-dasharray: 5 4; }
+  .light[data-state="offline"] .light-bulb,
+  .light[data-state="unknown"] .light-bulb { stroke: var(--warn); opacity: 0.55; }
+  .light:hover .switch-disc { stroke-width: 3.4; }
+  .light.pending .switch-ring { opacity: 0.95; animation: fp-spin 900ms linear infinite; }
+  .light.failed .switch-disc { stroke: var(--error); }
+
+  /* -- mode buttons ----------------------------------------------------- */
+  /* A group's modes as a small stack of buttons; the one the devices are in is
+     lit. None lit is honest too: the lamps show none of the modes. */
+  .modes-title {
+    fill: #4a5147; font-size: 11px; font-weight: 600;
+    paint-order: stroke fill; stroke: var(--halo); stroke-width: 2.6; stroke-linejoin: round;
+  }
+  .mode-btn { cursor: pointer; }
+  .mode-btn rect {
+    fill: rgba(252, 251, 247, 0.94); stroke: var(--off); stroke-width: 1.4;
+    transition: fill 160ms ease, stroke 160ms ease;
+  }
+  .mode-btn text { fill: #4a5147; font-size: 11px; dominant-baseline: middle; text-anchor: middle; }
+  .mode-btn:hover rect { stroke-width: 2.4; }
+  .mode-btn.active rect { fill: #fff0d9; stroke: var(--on); stroke-width: 2.2; }
+  .mode-btn.active text { fill: #7a4a10; font-weight: 600; }
+  .mode-btn.pending rect { stroke: var(--on); stroke-dasharray: 4 3; animation: fp-dash 700ms linear infinite; }
+  .mode-btn.failed rect { stroke: var(--error); }
+  .modes[data-state="unknown"] .mode-btn rect { stroke: var(--warn); stroke-dasharray: 5 4; }
+  @keyframes fp-dash { to { stroke-dashoffset: -14; } }
+
+  /* -- the light popup (HTML over the drawing) ------------------------ */
+  #popup {
+    position: absolute; z-index: 10; background: #1e1e1e; border: 1px solid #444;
+    border-radius: 10px; padding: 10px 12px; box-shadow: 0 6px 24px rgba(0,0,0,0.45);
+    width: 270px;
+  }
+  #popup[hidden] { display: none; }
+  #popup .lc-head { margin-right: 18px; }
+  /* Mouse focus needs no ring (the state colours show what was clicked); the
+     keyboard's does. */
+  .el[role="button"]:focus:not(:focus-visible), .mode-btn:focus:not(:focus-visible) { outline: none; }
+  #popup .close {
+    position: absolute; top: 4px; right: 8px; background: none; border: 0; color: #888;
+    font-size: 16px; cursor: pointer;
+  }
 </style>
 </head>
 <body>
@@ -277,6 +339,7 @@
     <g id="overlay"></g>
   </svg>
   <div id="status"></div>
+  <div id="popup" hidden><button class="close" title="Close" aria-label="Close">×</button></div>
 </div>
 
 <script>
@@ -677,6 +740,256 @@ function fail(element, node, message) {
 
 
 /* -------------------------------------------------------------------- *
+ *  Lights                                                              *
+ * -------------------------------------------------------------------- *
+ * Click switches the whole lamp (off if any bulb is on, on otherwise).
+ * Right-click, or Shift+Enter, opens the popup with brightness and colour
+ * (js/widgets/light-controls.js, shared with the Actuators tab). The
+ * floorplan is a desktop view, so right-click is an acceptable way in.
+ */
+var BULB_PATH = 'M -3.6 4.2 C -3.6 1.6 -7 -0.6 -7 -4.6 A 7 7 0 0 1 7 -4.6 C 7 -0.6 3.6 1.6 3.6 4.2 Z';
+var BULB_BASE = 'M -3.2 7 H 3.2 M -2.2 9.6 H 2.2';
+var lightModule = null;      // js/widgets/light-controls.js, loaded on first use
+
+function loadLightModule() {
+  if (!lightModule) lightModule = import('../js/widgets/light-controls.js');
+  return lightModule;
+}
+
+function drawLight(element) {
+  var group = el('g', {
+    'class': 'el light switch-like',
+    'data-id': element.id,
+    'data-state': element.state || 'unknown',
+    transform: 'translate(' + r(element.at[0]) + ',' + r(element.at[1]) + ')',
+    role: 'button',
+    tabindex: '0'
+  });
+  var glow = el('circle', {'class': 'light-glow', cx: 0, cy: -1, r: DISC_R + 10}, group);
+  el('circle', {'class': 'switch-disc', cx: 0, cy: 0, r: DISC_R}, group);
+  var bulb = el('path', {'class': 'light-bulb', d: BULB_PATH, transform: 'translate(0,-1.5) scale(1.25)'}, group);
+  el('path', {'class': 'light-base', d: BULB_BASE, transform: 'translate(0,-1.5) scale(1.25)'}, group);
+  el('circle', {'class': 'switch-ring', cx: 0, cy: 0, r: DISC_R + 5}, group);
+  var node = {
+    kind: 'light', root: group, glow: glow, bulb: bulb, element: element,
+    label: text(group, 'switch-label', 0, DISC_R + 15, element.label || '')
+  };
+  group.addEventListener('click', function (event) {
+    event.preventDefault();
+    event.stopPropagation();
+    sendLight(node, {command: 'toggle'});
+  });
+  group.addEventListener('contextmenu', function (event) {
+    event.preventDefault();
+    event.stopPropagation();
+    openPopup(node);
+  });
+  group.addEventListener('keydown', function (event) {
+    if (event.key === 'Enter' && event.shiftKey) { event.preventDefault(); openPopup(node); }
+    else if (event.key === 'Enter' || event.key === ' ') {
+      event.preventDefault();
+      sendLight(node, {command: 'toggle'});
+    }
+  });
+  return node;
+}
+
+function updateLight(node, element) {
+  node.element = element;
+  node.label.textContent = element.label || '';
+  var pending = PENDING[element.id];
+  if (pending && (element.state !== pending.was || Date.now() - pending.since > PENDING_TIMEOUT_MS)) {
+    delete PENDING[element.id];
+    pending = null;
+  }
+  setClass(node.root, 'pending', !!pending);
+  node.root.setAttribute('data-state', element.state || 'unknown');
+  var on = element.state === 'on';
+  var paint = function (mod) {
+    var colour = on && mod ? mod.lightColor(element.light) : null;
+    node.bulb.style.fill = colour || '';
+    node.glow.style.fill = colour || 'none';
+    var b = element.light && element.light.brightness;
+    node.glow.style.opacity = on ? String(0.2 + 0.5 * ((b == null ? 100 : b) / 100)) : '0';
+  };
+  paint(null);
+  if (on) loadLightModule().then(paint, function () {});
+  if (POPUP.node && POPUP.node.element.id === element.id && POPUP.controls) {
+    POPUP.controls.update(popupState(element), element.capabilities, element.label);
+  }
+}
+
+function sendLight(node, body) {
+  var element = node.element;
+  if (body.command && PENDING[element.id]) return Promise.resolve();
+  if (body.command) {
+    PENDING[element.id] = {since: Date.now(), was: element.state};
+    setClass(node.root, 'pending', true);
+  }
+  setClass(node.root, 'failed', false);
+  body.targets = element.bind.nodes;
+  return postSet(body).then(function () { load(); }, function (message) {
+    delete PENDING[element.id];
+    setClass(node.root, 'pending', false);
+    setClass(node.root, 'failed', true);
+    showBanner([(element.label || element.id) + ': ' + message]);
+    setTimeout(function () { setClass(node.root, 'failed', false); }, 2500);
+    throw new Error(message);
+  });
+}
+
+/** POST floorplan/set; resolves on ok, rejects with the error text. */
+function postSet(body) {
+  return apiFetch('floorplan/set', {
+    method: 'POST',
+    headers: {'Content-Type': 'application/json'},
+    body: JSON.stringify(body)
+  }).then(function (response) {
+    return response.json().catch(function () { return {}; });
+  }, function () {
+    throw 'could not reach ' + API + 'floorplan/set';
+  }).then(function (result) {
+    if (!result || !result.ok) throw (result && result.error) || 'command refused';
+    return result;
+  });
+}
+
+/* -- the popup -------------------------------------------------------- */
+var POPUP = {el: document.getElementById('popup'), node: null, controls: null};
+
+function popupState(element) {
+  var light = element.light || {};
+  var reachable = Object.keys(element.nodes || {}).some(function (k) {
+    return element.nodes[k] !== 'offline';
+  });
+  return {
+    on: element.state === 'on', reachable: reachable,
+    brightness: light.brightness, color_mode: light.color_mode, color_temp: light.color_temp,
+    hue: light.hue, saturation: light.saturation
+  };
+}
+
+function openPopup(node) {
+  loadLightModule().then(function (mod) {
+    closePopup();
+    var element = node.element;
+    POPUP.node = node;
+    POPUP.controls = mod.createLightControls({
+      caps: element.capabilities,
+      state: popupState(element),
+      title: element.label || element.id,
+      onSet: function (cmd) {
+        return sendLight(node, {set: cmd});
+      }
+    });
+    POPUP.el.appendChild(POPUP.controls.el);
+    POPUP.el.hidden = false;
+    // Next to the lamp, kept inside the frame.
+    var m = node.root.getScreenCTM();
+    var wrap = document.getElementById('wrap').getBoundingClientRect();
+    var x = (m ? m.e : 0) - wrap.left + 28, y = (m ? m.f : 0) - wrap.top - 40;
+    var w = POPUP.el.offsetWidth, h = POPUP.el.offsetHeight;
+    if (x + w > wrap.width) x = Math.max(4, x - w - 56);
+    POPUP.el.style.left = Math.max(4, x) + 'px';
+    POPUP.el.style.top = Math.max(4, Math.min(y, wrap.height - h - 4)) + 'px';
+  }).catch(function (e) {
+    showBanner(['Could not load the light controls: ' + e.message]);
+  });
+}
+
+function closePopup() {
+  if (POPUP.controls) POPUP.el.removeChild(POPUP.controls.el);
+  POPUP.controls = null;
+  POPUP.node = null;
+  POPUP.el.hidden = true;
+}
+
+POPUP.el.querySelector('.close').addEventListener('click', closePopup);
+document.addEventListener('keydown', function (event) { if (event.key === 'Escape') closePopup(); });
+document.addEventListener('mousedown', function (event) {
+  if (!POPUP.el.hidden && !POPUP.el.contains(event.target)) {
+    var hit = event.target.closest && event.target.closest('.light');
+    if (!hit || !POPUP.node || hit !== POPUP.node.root) closePopup();
+  }
+});
+
+
+/* -------------------------------------------------------------------- *
+ *  Mode buttons                                                        *
+ * -------------------------------------------------------------------- *
+ * One button per mode of a group (config/modes.json); the mode the devices
+ * are in is lit. A click switches the group to that mode. The stack is
+ * anchored at "at" (its top-left corner); "layout": "row" lays it out
+ * sideways.
+ */
+var MODE_H = 20, MODE_GAP = 5, MODE_CHAR = 6.4, MODE_PAD = 16;
+
+function drawModes(element) {
+  var group = el('g', {
+    'class': 'el modes',
+    'data-id': element.id,
+    'data-state': element.state || 'unknown',
+    transform: 'translate(' + r(element.at[0]) + ',' + r(element.at[1]) + ')'
+  });
+  var node = {kind: 'modes', root: group, element: element, buttons: {}};
+  if (element.label) text(group, 'modes-title', 0, -7, element.label);
+  var width = MODE_PAD + MODE_CHAR * Math.max.apply(null, [4].concat(
+    (element.modes || []).map(function (m) { return m.name.length; })));
+  var x = 0, y = 0;
+  (element.modes || []).forEach(function (mode) {
+    var w = element.layout === 'row' ? MODE_PAD + MODE_CHAR * Math.max(3, mode.name.length) : width;
+    var b = el('g', {'class': 'mode-btn', role: 'button', tabindex: '0',
+                     transform: 'translate(' + r(x) + ',' + r(y) + ')'}, group);
+    el('rect', {x: 0, y: 0, width: r(w), height: MODE_H, rx: MODE_H / 2}, b);
+    text(b, '', w / 2, MODE_H / 2 + 0.5, mode.name);
+    var title = el('title', {}, b);
+    title.textContent = 'Switch to ' + mode.name;
+    var fire = function (event) {
+      event.preventDefault();
+      event.stopPropagation();
+      sendMode(node, mode.id);
+    };
+    b.addEventListener('click', fire);
+    b.addEventListener('keydown', function (event) {
+      if (event.key === 'Enter' || event.key === ' ') fire(event);
+    });
+    node.buttons[mode.id] = b;
+    if (element.layout === 'row') x += w + MODE_GAP; else y += MODE_H + MODE_GAP;
+  });
+  return node;
+}
+
+function updateModes(node, element) {
+  node.element = element;
+  node.root.setAttribute('data-state', element.state || 'unknown');
+  var pending = PENDING[element.id];
+  if (pending && (element.mode === pending.mode || Date.now() - pending.since > PENDING_TIMEOUT_MS)) {
+    delete PENDING[element.id];
+    pending = null;
+  }
+  Object.keys(node.buttons).forEach(function (id) {
+    setClass(node.buttons[id], 'active', element.mode === id);
+    setClass(node.buttons[id], 'pending', !!pending && pending.mode === id);
+  });
+}
+
+function sendMode(node, modeId) {
+  var element = node.element;
+  if (PENDING[element.id]) return;
+  PENDING[element.id] = {since: Date.now(), mode: modeId};
+  setClass(node.buttons[modeId], 'pending', true);
+  postSet({group: element.group, mode: modeId}).then(function () { load(); }, function (message) {
+    delete PENDING[element.id];
+    var b = node.buttons[modeId];
+    setClass(b, 'pending', false);
+    setClass(b, 'failed', true);
+    showBanner([(element.label || element.group) + ': ' + message]);
+    setTimeout(function () { setClass(b, 'failed', false); }, 2500);
+  });
+}
+
+
+/* -------------------------------------------------------------------- *
  *  Static labels                                                       *
  * -------------------------------------------------------------------- */
 function drawLabel(element) {
@@ -721,6 +1034,7 @@ function setClass(node, name, on) {
 }
 
 function buildOverlay(data) {
+  closePopup();
   clear(OVERLAY);
   REG = {};
   data.elements.forEach(function (element) {
@@ -739,6 +1053,12 @@ function buildOverlay(data) {
       OVERLAY.appendChild(node.root);
     } else if (element.kind === 'label') {
       node = drawLabel(element);
+    } else if (element.kind === 'light') {
+      node = drawLight(element);
+      OVERLAY.appendChild(node.root);
+    } else if (element.kind === 'modes') {
+      node = drawModes(element);
+      OVERLAY.appendChild(node.root);
     } else {
       return;
     }
@@ -754,6 +1074,10 @@ function updateValues(data) {
       updateClimate(node, element, data.color_scale);
     } else if (node.kind === 'switch') {
       updateSwitch(node, element);
+    } else if (node.kind === 'light') {
+      updateLight(node, element);
+    } else if (node.kind === 'modes') {
+      updateModes(node, element);
     } else if (node.kind === 'door') {
       node.root.setAttribute('data-state', element.state);
       var L = element.length;

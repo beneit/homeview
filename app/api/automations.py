@@ -130,6 +130,38 @@ def problems(status, store_errors=()):
     return lines
 
 
+def mode_names_for(mode_store):
+    """``(group, mode) -> (group name, mode name)`` for the summaries."""
+    if mode_store is None:
+        return None
+    groups = {g["id"]: g for g in mode_store.snapshot()}
+
+    def names(group_id, mode_id):
+        group = groups.get(group_id)
+        if group is None:
+            return None
+        mode = next((m for m in group["modes"] if m["id"] == mode_id), None)
+        return group["name"], (mode["name"] if mode else mode_id)
+    return names
+
+
+def mode_problems(automation, mode_store):
+    """Group actions naming a group or mode that does not exist."""
+    problems = []
+    groups = {g["id"]: g for g in (mode_store.snapshot() if mode_store else [])}
+    for i, action in enumerate(automation.get("actions") or []):
+        if not isinstance(action, dict) or "group" not in action:
+            continue
+        group = groups.get(action.get("group"))
+        if group is None:
+            problems.append(f"action {i + 1}: there is no group {action.get('group')!r}")
+        elif action.get("mode") is not None and \
+                action["mode"] not in {m["id"] for m in group["modes"]}:
+            problems.append(f"action {i + 1}: group {group['name']!r} has no mode "
+                            f"{action['mode']!r}")
+    return problems
+
+
 def run_now(automation, devices):
     """
     Fire an automation's actions, ignoring its trigger and condition.
@@ -148,7 +180,8 @@ def run_now(automation, devices):
     if not zigbee_client.connected:
         return False, "Not connected to Zigbee2MQTT — cannot send commands."
     actions = automation.get("actions") or []
-    described = schema.describe_actions(actions, devices.config)
+    described = schema.describe_actions(actions, devices.config,
+                                        mode_names_for(getattr(devices, "modes", None)))
     try:
         sent = devices.dispatch(actions, source=f"Run now: automation "
                                                 f"{automation.get('name')!r}")
@@ -181,7 +214,8 @@ def list_automations():
         entry = status_file.automation_status(status, item["id"])
         items.append({
             **item,
-            "summary": schema.summary(item, svc.device_config),
+            "summary": schema.summary(item, svc.device_config,
+                                      mode_names_for(svc.mode_store)),
             "status": entry,
             "meta": meta_state(item, entry),
         })
@@ -297,12 +331,12 @@ def editable_fields(device_config, catalog=None):
 
 
 def actuator_targets(device_config):
-    """Devices an action can address: enabled Zigbee actuators, by name."""
+    """Devices an action can address: enabled actuators, by name."""
     return [
         {"label": cfg.get("name", key), "value": key}
         for key, cfg in sorted((device_config or {}).items(),
                                key=lambda kv: kv[1].get("name", kv[0]).lower())
-        if cfg.get("role") == "actuator" and cfg.get("type") == "zigbee"
+        if cfg.get("role") == "actuator" and cfg.get("type") in ("zigbee", "tapo")
         and cfg.get("enabled", True)
     ]
 
@@ -342,6 +376,12 @@ VOCABULARY = {
         {"label": "turn OFF", "value": "off"},
         {"label": "TOGGLE", "value": "toggle"},
     ],
+    # What a "mode" action does with its group (besides "switch to <mode>").
+    "group_commands": [
+        {"label": "next mode", "value": "next"},
+        {"label": "previous mode", "value": "previous"},
+        {"label": "all OFF", "value": "off"},
+    ],
     "interval_units": [
         {"label": "seconds", "value": 1},
         {"label": "minutes", "value": 60},
@@ -351,12 +391,23 @@ VOCABULARY = {
 }
 
 
+def mode_groups(mode_store):
+    """Groups an action can switch, with their modes, for the editor."""
+    if mode_store is None:
+        return []
+    mode_store.reload_if_changed()
+    return [{"label": g["name"], "value": g["id"],
+             "modes": [{"label": m["name"], "value": m["id"]} for m in g["modes"]]}
+            for g in mode_store.snapshot()]
+
+
 @bp.route("/automations/catalog")
 def catalog():
     svc = services()
     return ok(
         fields=editable_fields(svc.device_config, svc.catalog),
         targets=actuator_targets(svc.device_config),
+        groups=mode_groups(svc.mode_store),
         new=schema.new_automation(),
         limits={"min_interval_sec": schema.MIN_INTERVAL_SEC,
                 "max_interval_sec": schema.MAX_INTERVAL_SEC},
@@ -522,6 +573,9 @@ def validation_failure(errors):
 def _save(svc, draft, auto_id):
     draft = dict(draft)
     draft["id"] = auto_id
+    missing = mode_problems(draft, svc.mode_store)
+    if missing:
+        return validation_failure(missing)
     saved, errors = svc.automation_store.upsert(draft)
     if errors:
         return validation_failure(errors)

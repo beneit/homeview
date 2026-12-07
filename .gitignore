@@ -6,6 +6,7 @@ config/devices.json
 config/dashboard.json
 config/automations.json
 config/floorplan.json
+config/modes.json
 
 generate_demo_files/*
 Claude outputs/*

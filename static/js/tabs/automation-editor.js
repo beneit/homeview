@@ -77,10 +77,20 @@ export async function open(slot, automation, { onDone }) {
   const conditions = Array.isArray(draft.conditions) ? draft.conditions : [];
   let condition = conditions[0] || null;
   const otherConditions = conditions.slice(1);     // hand-written extras, kept as they are
+  const groups = catalog.groups || [];
+  const groupChoices = (groupId) => {
+    const group = groups.find((g) => g.value === groupId);
+    return [
+      ...(group ? group.modes.map((m) => ({ label: `switch to ${m.label}`, value: `mode:${m.value}` })) : []),
+      ...(catalog.group_commands || []).map((c) => ({ label: c.label, value: `cmd:${c.value}` })),
+    ];
+  };
   let rows = (draft.actions || []).map((action) =>
-    action.payload
-      ? { fixed: action }
-      : { targets: action.targets || (action.target ? [action.target] : []), command: action.command || null });
+    action.group
+      ? { group: action.group, choice: action.mode != null ? `mode:${action.mode}` : `cmd:${action.command}` }
+      : action.payload || action.set
+        ? { fixed: action }
+        : { targets: action.targets || (action.target ? [action.target] : []), command: action.command || null });
   if (!rows.length) rows.push({ targets: [], command: null });
 
   function triggerWhat(trigger) {
@@ -161,6 +171,10 @@ export async function open(slot, automation, { onDone }) {
     actionsBox, errorSlots.actions,
     h("button", { class: "btn", onclick: () => { rows.push({ targets: [], command: null }); drawActions(); } },
       "+ Add action"),
+    groups.length ? h("button", { class: "btn", style: { marginLeft: "8px" },
+      title: "Switch a group of devices to one of its modes (config/modes.json)",
+      onclick: () => { rows.push({ group: groups[0].value, choice: null }); drawActions(); } },
+    "+ Add mode action") : null,
 
     errorsTop,
     h("div", { class: "row", style: { marginTop: "1.2em" } },
@@ -298,13 +312,25 @@ export async function open(slot, automation, { onDone }) {
       }, "✕");
       r.error = h("div", { class: "field-error", hidden: true });
       if (r.fixed) {
-        // A raw payload (brightness, power_on_behavior, ...) written by hand:
-        // shown and kept, but only editable in the file.
-        const what = Object.entries(r.fixed.payload).map(([k, v]) => `${k}=${v}`).join(", ");
+        // A raw payload (power_on_behavior, ...) or a generic "set"
+        // (brightness, colour) written by hand: shown and kept, but only
+        // editable in the file.
+        const what = Object.entries(r.fixed.payload || r.fixed.set).map(([k, v]) => `${k}=${v}`).join(", ");
         const targets = r.fixed.targets || [r.fixed.target];
         return h("div", null, row(label,
-          h("span", { class: "fixed wide" }, `${targets.join(", ")}: custom payload ${what} (edit in the file)`),
+          h("span", { class: "fixed wide" },
+            `${targets.join(", ")}: ${r.fixed.payload ? "custom payload" : "set"} ${what} (edit in the file)`),
           remove), r.error);
+      }
+      if ("group" in r) {
+        // Switch a group between its modes.
+        const choice = ui.select(groupChoices(r.group), r.choice, (v) => { r.choice = v; }, { placeholder: "do what…" });
+        const group = ui.select(groups.map((g) => ({ label: g.label, value: g.value })), r.group, (v) => {
+          r.group = v;
+          r.choice = null;
+          drawActions();
+        }, { placeholder: "group…" });
+        return h("div", null, row(label, h("span", { class: "fixed" }, "modes of"), group, choice, remove), r.error);
       }
       const chips = catalog.targets.map((target) => {
         const chip = h("button", {
@@ -333,6 +359,13 @@ export async function open(slot, automation, { onDone }) {
     const actions = [];
     rows.forEach((r, index) => {
       if (r.fixed) { actions.push(r.fixed); kept.push(index); return; }
+      if ("group" in r) {
+        if (!r.choice) { if (r.group) { actions.push({ group: r.group }); kept.push(index); } return; }
+        const [kind, value] = r.choice.split(":");
+        actions.push(kind === "mode" ? { group: r.group, mode: value } : { group: r.group, command: value });
+        kept.push(index);
+        return;
+      }
       if (!r.targets.length && !r.command) return;          // an empty row is just unused
       const spec = r.targets.length > 1 ? { targets: r.targets } : r.targets.length ? { target: r.targets[0] } : {};
       if (r.command) spec.command = r.command;

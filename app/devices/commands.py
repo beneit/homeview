@@ -12,6 +12,12 @@ Accepted forms::
                                                          the device's native
                                                          format, sent as is
 
+A group of devices is switched between its modes (config/modes.json,
+designs/modes-design.md)::
+
+    {"group": "corner", "mode": "evening"}               apply a mode
+    {"group": "corner", "command": "next"}               next / previous / off
+
 ``command`` and ``set`` go through the target's interface
 (:meth:`app.devices.base.Device.command`), which checks them against what the
 device can do and translates them. ``payload`` is for what the generic form
@@ -95,6 +101,13 @@ def dispatch_specs(devices, specs, source="", wait=0.0):
     who = source or "dispatch"
     sent = 0
     for spec in as_spec_list(specs):
+        if isinstance(spec, dict) and "group" in spec:
+            modes = getattr(devices, "modes", None)
+            if modes is None:
+                logger.error(f"{who}: {spec} switches a group, but no modes are loaded")
+                continue
+            sent += modes.dispatch(spec, source=who)
+            continue
         what = spec_command(spec)
         if what is None:
             logger.error(f"{who}: cannot understand command spec {spec}")

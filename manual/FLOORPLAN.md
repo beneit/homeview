@@ -1,14 +1,14 @@
 # Floorplan
 
-The main dashboard view: a drawing of your apartment with live readings and
-switches on top of it.
+The main dashboard view: a drawing of your apartment with live readings,
+switches, lamps and mode buttons on top of it.
 
 Setting it up is three jobs:
 
 1. **Draw the apartment** and export it as `static/widgets/floorplan.svg`.
 2. **Fit the drawing** into a centimetre grid — two numbers, measured once.
 3. **List what goes on top** in `config/floorplan.json` — one entry per badge,
-   window, door and switch.
+   window, door, switch, lamp and group of mode buttons.
 
 Edits to `config/floorplan.json` take effect within one poll. No restart, no
 browser refresh.
@@ -265,8 +265,48 @@ Clicking sends the command through the same path the Zigbee remote's buttons
 use. The icon shows a ring until the plug confirms the change, about a second
 later.
 
-Only devices that appear as a `switch` here can be commanded from the
-floorplan.
+Only what the floorplan shows can be commanded from it: the device of a
+`switch`, the bulbs of a `light`, the group of a `modes` element.
+
+### `light` — a lamp of one or more smart bulbs
+
+```json
+{
+  "kind": "light",
+  "at": [862, 150],
+  "label": "Corner light",
+  "bind": { "nodes": ["bulb_1", "bulb_2"] }
+}
+```
+
+| key | required | meaning |
+|---|---|---|
+| `at` | yes | centre of the icon |
+| `bind.nodes` | yes | the bulbs of the lamp (`device_class: light`); `{"node": "bulb_1"}` for one |
+| `label` | no | defaults to the first bulb's `name` |
+
+The bulb is filled with the colour the lamp shows and glows with its
+brightness. **Click** switches the whole lamp: off if any bulb is on, on
+otherwise. **Right-click** (or Shift+Enter) opens brightness, white and colour
+controls, limited to what all its bulbs can do; a change goes to all of them.
+Dashed: no bulb can be reached (off at the wall).
+
+### `modes` — buttons for a group's modes
+
+```json
+{ "kind": "modes", "at": [650, 212], "group": "corner", "layout": "row" }
+```
+
+| key | required | meaning |
+|---|---|---|
+| `at` | yes | top-left corner of the buttons |
+| `group` | yes | a group id from `config/modes.json` (`manual/DEVICE_SETUP.md`, section 5b) |
+| `layout` | no | `column` (default) or `row` |
+| `label` | no | the title above the buttons; defaults to the group's `name` |
+
+One button per mode, in the file's order; the mode the devices are in is
+lit, and none is lit when they show none of the modes. A click switches the
+group to that mode. A renamed or added mode appears without a reload.
 
 ### `label` — static text
 

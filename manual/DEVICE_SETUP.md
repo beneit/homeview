@@ -614,8 +614,11 @@ actuators:
 | `target` | One device key from `devices.json` |
 | `targets` | A list of device keys — same command to all of them |
 | `command` | `on`, `off`, or `toggle` |
-| `set` | A generic command, used instead of `command`: `{"state_on": 1}` |
+| `set` | A generic command, used instead of `command`: `{"state_on": 1}`, or for a bulb `{"state_on": 1, "brightness": 40, "color_temp": 2700}` |
 | `payload` | Raw Zigbee2MQTT payload, used instead of `command`, sent as it is |
+| `group` | A group of `config/modes.json` (section 5b), with `mode` or `command` |
+| `mode` | With `group`: switch the group to this mode |
+| `command` (with `group`) | `next` / `previous` (cycle through the group's modes) or `off` (all its devices off) |
 
 `command` and `set` go through the target's interface, which checks them
 against what the device can do (a sensor cannot be switched) and translates
@@ -630,6 +633,22 @@ cover, e.g. changing the plug's behaviour after a power cut:
 
 An unmapped action is harmless — it is logged and ignored, so you can leave
 gestures free.
+
+Bulbs are targets like plugs: `toggle` switches a Tapo bulb on or off and
+keeps its brightness and colour. A button can also switch a group of lamps
+between its modes (section 5b):
+
+```json
+"3_single": [{"target": "bulb_1", "command": "toggle"}],
+"4_single": [{"group": "corner", "command": "next"}],
+"4_double": [{"group": "corner", "command": "previous"}],
+"4_hold":   [{"group": "corner", "mode": "off"}]
+```
+
+`next` continues from the mode the lamps show right now, whoever set it (the
+app, the floorplan, the wall switch), and starts at the first mode when they
+show none of them. The remote's card in the Actuators tab lists what each
+button does.
 
 ### Example default mapping
 
@@ -675,6 +694,62 @@ restart are involved.
         }
     }
 ```
+
+## 5b. Groups and modes (`config/modes.json`)
+
+A **group** is a set of devices (usually the bulbs of one lamp or room) and
+the **modes** they can be in: "Bright", "Evening", "Night", "Off". Every mode
+sets every device of its group, and a device belongs to at most one group.
+
+The easy way: in the Actuators tab, **Modes → + New group**, tick the
+devices, then set the lamps the way you want them (the **Light** button on a
+bulb's card) and **Save as new mode**. **Update** stores the current state
+into an existing mode again. Everything is written to `config/modes.json`,
+which you can also edit by hand; both processes pick up a change within
+seconds, without a restart. `config/modes_template.json` is an example.
+
+```json
+{
+    "version": 1,
+    "groups": [
+        {
+            "id": "corner",
+            "name": "Corner light",
+            "devices": ["bulb_1", "bulb_2"],
+            "modes": [
+                {"id": "bright", "name": "Bright", "settings": {
+                    "bulb_1": {"state_on": 1, "brightness": 100, "color_temp": 4000},
+                    "bulb_2": {"state_on": 1, "brightness": 100, "color_temp": 4000}}},
+                {"id": "evening", "name": "Evening", "settings": {
+                    "bulb_1": {"state_on": 1, "brightness": 30, "hue": 30, "saturation": 80},
+                    "bulb_2": {"state_on": 1, "brightness": 20, "color_temp": 2500}}},
+                {"id": "off", "name": "Off", "settings": {
+                    "bulb_1": {"state_on": 0}, "bulb_2": {"state_on": 0}}}
+            ]
+        }
+    ]
+}
+```
+
+| Key | Meaning |
+|---|---|
+| `id` | group and mode ids: lowercase letters, digits, `_`. Remotes, automations and the floorplan refer to them, so renaming is done in `name` |
+| `devices` | actuators from `devices.json` (bulbs, plugs) |
+| `settings` | one entry per device of the group: `{"state_on": 0}` for off; on with `brightness` (1–100 %) and either `color_temp` (K, white) or `hue` (0–360°) + `saturation` (0–100 %), as far as the device can do it (its `light` block) |
+
+**Which mode a group is in** is worked out from what the devices show, not
+stored: the first mode whose settings they all show (brightness within 1 %,
+colour temperature within 50 K, hue and saturation within 2). Dim one bulb by
+hand and the group shows **custom**. A bulb switched off at the wall counts
+as off.
+
+**A device that cannot be reached misses the change.** A bulb that is off at
+the wall when a mode is applied comes back, when switched on, with the state
+it had before (`power_on: last_state`). Apply the mode again once it is on.
+
+Modes are switched from the Actuators tab, from the floorplan (a `modes`
+element, `manual/FLOORPLAN.md`), from a remote (section 5) and from
+automations (`manual/AUTOMATIONS.md`, "Actions").
 
 ### Where automations will live
 

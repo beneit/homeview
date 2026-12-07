@@ -1,0 +1,77 @@
+{
+  "version": 1,
+  "groups": [
+    {
+      "id": "shop_window",
+      "name": "Shop window",
+      "devices": [
+        "window_light_left",
+        "window_light_right"
+      ],
+      "modes": [
+        {
+          "id": "display",
+          "name": "Display",
+          "settings": {
+            "window_light_left": {
+              "state_on": 1,
+              "brightness": 80,
+              "color_temp": 2700
+            },
+            "window_light_right": {
+              "state_on": 1,
+              "brightness": 80,
+              "color_temp": 2700
+            }
+          }
+        },
+        {
+          "id": "bright",
+          "name": "Bright",
+          "settings": {
+            "window_light_left": {
+              "state_on": 1,
+              "brightness": 100,
+              "color_temp": 4500
+            },
+            "window_light_right": {
+              "state_on": 1,
+              "brightness": 100,
+              "color_temp": 4500
+            }
+          }
+        },
+        {
+          "id": "festive",
+          "name": "Festive",
+          "settings": {
+            "window_light_left": {
+              "state_on": 1,
+              "brightness": 70,
+              "hue": 355,
+              "saturation": 85
+            },
+            "window_light_right": {
+              "state_on": 1,
+              "brightness": 70,
+              "hue": 130,
+              "saturation": 80
+            }
+          }
+        },
+        {
+          "id": "off",
+          "name": "Off",
+          "settings": {
+            "window_light_left": {
+              "state_on": 0
+            },
+            "window_light_right": {
+              "state_on": 0
+            }
+          }
+        }
+      ]
+    }
+  ]
+}

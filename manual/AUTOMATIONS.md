@@ -175,6 +175,21 @@ one automation can drive several actuators:
 interface (`app/devices/`), which refuses what the device cannot do. Use
 `payload` for anything else Zigbee2MQTT accepts; it is sent as it is.
 
+A group of `config/modes.json` (`manual/DEVICE_SETUP.md`, section 5b) is
+switched between its modes the same way:
+
+```json
+"actions": [
+  { "group": "corner", "mode": "evening" },
+  { "group": "bathroom", "command": "off" }
+]
+```
+
+`mode` switches the group to that mode; `command` is `next`, `previous` or
+`off` (every device of the group off). In the editor: **+ Add mode action**.
+Saving refuses a group or mode that does not exist; one deleted later is
+logged when the automation runs.
+
 ### Letter case does not matter
 
 Commands are normalised to lowercase when the file is validated, and string

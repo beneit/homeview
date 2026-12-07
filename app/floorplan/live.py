@@ -172,7 +172,68 @@ def _climate_label(device_config, element):
     return None
 
 
-def element_payload(element, world, device_config):
+LIGHT_FIELDS = ("brightness", "color_mode", "color_temp", "hue", "saturation")
+
+
+def common_capabilities(devices, nodes):
+    """What every bulb of a lamp can do: the fields all of them take, with
+    the narrowest range."""
+    common = None
+    for node in nodes:
+        device = devices.get(node) if devices is not None else None
+        caps = device.capabilities() if device is not None else {}
+        if common is None:
+            common = {k: dict(v) for k, v in caps.items()}
+            continue
+        for key in list(common):
+            if key not in caps:
+                del common[key]
+                continue
+            spec = common[key]
+            if "min" in spec and "min" in caps[key]:
+                spec["min"] = max(spec["min"], caps[key]["min"])
+            if "max" in spec and "max" in caps[key]:
+                spec["max"] = min(spec["max"], caps[key]["max"])
+    return common or {}
+
+
+def light_state(devices, nodes):
+    """
+    A lamp of one or more bulbs: ``(state, light, per_node)``. On when any
+    bulb is on; offline when all are unreachable; ``light`` is what the first
+    bulb that is on shows (else the first that reports anything).
+    """
+    per_node, shown, on_any, offline_all, unknown_any = {}, None, False, True, False
+    for node in nodes:
+        live = devices.live(node) if devices is not None else None
+        record = (live or {}).get("record") or {}
+        if live is not None and live.get("online") is False:
+            per_node[node] = SWITCH_OFFLINE
+            continue
+        offline_all = False
+        on = coerce_onoff(record.get("state_on"))
+        if live is None or on is None:
+            per_node[node] = SWITCH_UNKNOWN
+            unknown_any = True
+            continue
+        per_node[node] = SWITCH_ON if on == 1 else SWITCH_OFF
+        values = {k: record[k] for k in LIGHT_FIELDS if record.get(k) is not None}
+        if on == 1 and not on_any:
+            shown, on_any = values, True
+        elif shown is None:
+            shown = values
+    if on_any:
+        state = SWITCH_ON
+    elif nodes and offline_all:
+        state = SWITCH_OFFLINE
+    elif unknown_any:
+        state = SWITCH_UNKNOWN
+    else:
+        state = SWITCH_OFF
+    return state, shown or {}, per_node
+
+
+def element_payload(element, world, device_config, devices=None, mode_store=None):
     """
     One element, geometry and live state together.
 
@@ -206,6 +267,27 @@ def element_payload(element, world, device_config):
         out["label"] = element.get("label") or _device_name(
             device_config, element.get("bind"))
 
+    elif kind == schema.KIND_LIGHT:
+        nodes = element["bind"]["nodes"]
+        state, light, per_node = light_state(devices, nodes)
+        out["state"] = state
+        out["light"] = light
+        out["nodes"] = per_node
+        out["capabilities"] = common_capabilities(devices, nodes)
+        out["label"] = element.get("label") or _device_name(
+            device_config, {"node": nodes[0]})
+
+    elif kind == schema.KIND_MODES:
+        group = mode_store.group(element["group"]) if mode_store is not None else None
+        if group is None:
+            out.update(state="unknown", mode=None, modes=[], label=element.get("label"))
+        else:
+            from app.modes.core import group_state
+            st = group_state(group, mode_store.live_of)
+            out.update(state=st["status"], mode=st["mode"],
+                       modes=[{"id": m["id"], "name": m["name"]} for m in group["modes"]],
+                       label=element.get("label") or group["name"])
+
     return out
 
 
@@ -235,8 +317,20 @@ def backdrop_payload(backdrop, assets_dir="static/widgets"):
 
 
 def payload(config, world, device_config, config_version, load_errors=(),
-            assets_dir="static/widgets"):
-    """The complete ``/api/floorplan`` document."""
+            assets_dir="static/widgets", devices=None, mode_store=None):
+    """
+    The complete ``/api/floorplan`` document. ``devices`` and ``mode_store``
+    are needed for ``light`` and ``modes`` elements.
+    """
+    load_errors = list(load_errors)
+    if mode_store is not None:
+        known = {g["id"] for g in mode_store.snapshot()}
+        for element in config["elements"]:
+            if element["kind"] == schema.KIND_MODES and element["group"] not in known:
+                load_errors.append(f"element {element['id']!r}: there is no group "
+                                   f"{element['group']!r} in config/modes.json")
+        # A renamed mode changes the buttons, so it must rebuild the overlay.
+        config_version = f"{config_version}|{mode_store.config_version()}"
     return {
         "config_version": config_version,
         "viewbox": config["viewbox"],
@@ -244,6 +338,6 @@ def payload(config, world, device_config, config_version, load_errors=(),
         "defaults": config["defaults"],
         "color_scale": config.get("color_scale") or {},
         "load_errors": list(load_errors),
-        "elements": [element_payload(e, world, device_config)
+        "elements": [element_payload(e, world, device_config, devices, mode_store)
                      for e in config["elements"]],
     }

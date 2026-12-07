@@ -120,6 +120,11 @@ class Services:
         self._ping_at = 0.0
         self._ping_ok = False
 
+    @property
+    def mode_store(self):
+        """config/modes.json (app.modes.store.ModeStore), or None."""
+        return getattr(self.devices, "modes", None)
+
     # ------------------------------------------------------------------ #
     #  Feature checks                                                    #
     # ------------------------------------------------------------------ #

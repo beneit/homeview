@@ -149,7 +149,18 @@ def remote_entry(devices, node, cfg):
         "battery_text": (f"{battery:.0f} %" if isinstance(battery, (int, float))
                          and not isinstance(battery, bool) else "—"),
         "mapped": len(cfg.get("actions") or {}),
+        "buttons": button_list(devices, cfg),
     }
+
+
+def button_list(devices, cfg):
+    """What each mapped button does, in words (with mode names)."""
+    from app.api.automations import mode_names_for
+    from app.automation.schema import describe_actions
+    from app.devices.commands import as_spec_list
+    names = mode_names_for(getattr(devices, "modes", None))
+    return [{"action": action, "does": describe_actions(as_spec_list(specs), devices.config, names)}
+            for action, specs in (cfg.get("actions") or {}).items() if specs]
 
 
 @bp.route("/actuators")

@@ -15,6 +15,7 @@ from app.automation.engine import AutomationEngine
 from app.automation.state import WorldState
 from app.automation.status import StatusWriter
 from app.automation import store as automation_store
+from app.modes.store import DEFAULT_PATH as MODES_PATH, ModeStore
 
 
 # ---------- LOGGING ----------
@@ -172,6 +173,9 @@ async def main():
                       tapo_account=DASHBOARD_CONFIG.get("tapo"))
     devices.log_errors()
     devices.attach(data_queue, loop)
+    # Groups and their modes (config/modes.json), for the remotes' and the
+    # automations' group commands. Reloaded when the file changes.
+    devices.modes = ModeStore(MODES_PATH, devices)
 
     # What every device is reporting right now. Zigbee values are read from the
     # client's cache (through the interfaces); BLE and polled values arrive via

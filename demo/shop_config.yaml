@@ -5,7 +5,8 @@
 #  Two scripts read this file:
 #
 #    build_demo.py   the authored demo files: devices.json, dashboard.json,
-#                    automations.json, floorplan.json, demo.json, README.md,
+#                    automations.json, floorplan.json, modes.json, demo.json,
+#                    README.md,
 #                    the trimmed outdoor data, and generate.py
 #    generate.py     (a copy of build_data.py) simulates the shop minute by
 #                    minute and writes the time series, data/raw/<node>.csv.gz
@@ -223,7 +224,10 @@ floorplan:
     wall_stroke: "#333333"         # their colour
     stale_after_sec: 600           # matches the 60 s sensors (10 x interval)
   color_scale: from_dashboard      # the overview's temperature colours
-  elements: []                     # extra raw elements (labels, unsensored doors)
+  elements:                        # extra raw elements (labels, unsensored doors, lamps, modes)
+    - {id: light_shop_window, kind: light, at: [250, 865], label: Shop window,
+       bind: {nodes: [window_light_left, window_light_right]}}
+    - {id: modes_shop_window, kind: modes, at: [117, 640], group: shop_window}
 
 # -----------------------------------------------------------------------------
 #  Areas and their devices
@@ -331,10 +335,9 @@ areas:
         name: Shop lamp 4
         floorplan: {at: [540, 790], icon: lamp, label: Lamp 4}
         data: *shop_lamp
-      window_light_left:
+      window_light_left:            # on the floorplan as one lamp (floorplan.elements)
         kind: bulb
         name: Window light left
-        floorplan: {at: [160, 870], icon: lamp, label: Window L}
         data: &window_light
           switch: automation
           brightness: 80
@@ -342,7 +345,6 @@ areas:
       window_light_right:
         kind: bulb
         name: Window light right
-        floorplan: {at: [420, 870], icon: lamp, label: Window R}
         data: *window_light
       plug_counter:
         kind: plug
@@ -778,6 +780,41 @@ automations:
       - {targets: [lamp_shop_2, lamp_shop_4], command: off}
 
 # -----------------------------------------------------------------------------
+#  Modes (config/modes.json, designs/modes-design.md)
+# -----------------------------------------------------------------------------
+#  A group is a set of devices and the modes they can be in; every mode sets
+#  every device of its group, and a device belongs to at most one group. The
+#  format is config/modes.json's, written out as is. The automation at 16:00
+#  switches the window lights on at 80 % and 2700 K (their `data:` above), so
+#  "Display" is what the replay shows lit; the other modes are for visitors.
+# -----------------------------------------------------------------------------
+modes:
+  - id: shop_window
+    name: Shop window
+    devices: [window_light_left, window_light_right]
+    modes:
+      - id: display
+        name: Display
+        settings:
+          window_light_left:  {state_on: 1, brightness: 80, color_temp: 2700}
+          window_light_right: {state_on: 1, brightness: 80, color_temp: 2700}
+      - id: bright
+        name: Bright
+        settings:
+          window_light_left:  {state_on: 1, brightness: 100, color_temp: 4500}
+          window_light_right: {state_on: 1, brightness: 100, color_temp: 4500}
+      - id: festive
+        name: Festive
+        settings:
+          window_light_left:  {state_on: 1, brightness: 70, hue: 355, saturation: 85}
+          window_light_right: {state_on: 1, brightness: 70, hue: 130, saturation: 80}
+      - id: "off"
+        name: "Off"
+        settings:
+          window_light_left:  {state_on: 0}
+          window_light_right: {state_on: 0}
+
+# -----------------------------------------------------------------------------
 #  A remote, for reference (not part of this demo). Put it under an area's
 #  `devices:` to use it.
 #
@@ -786,5 +823,9 @@ automations:
 #        name: Counter remote
 #        actions:
 #          1_single: [{target: lamp_shop_1, command: toggle}]
+#          2_single: [{target: window_light_left, command: toggle}]
+#          3_single: [{group: shop_window, command: next}]
+#          3_double: [{group: shop_window, command: previous}]
+#          3_hold:   [{group: shop_window, mode: "off"}]
 #          4_hold:   [{targets: [lamp_shop_1, lamp_shop_2], command: off}]
 # -----------------------------------------------------------------------------
