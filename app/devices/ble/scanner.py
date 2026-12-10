@@ -62,8 +62,13 @@ class BleScanner:
         self.last_data = {}       # address -> time of the last advertisement at all
         self.restart_count = 0
 
-    def on_advertisement(self, device, advertisement_data, now=None):
-        """BleakScanner's detection callback: decode, fold bursts, emit."""
+    def on_advertisement(self, device, advertisement_data):
+        """BleakScanner's detection callback. Bleak insists on exactly two
+        parameters, so the work (and the clock, for tests) is in :meth:`handle`."""
+        self.handle(device, advertisement_data)
+
+    def handle(self, device, advertisement_data, now=None):
+        """Decode, fold bursts, emit."""
         try:
             address = normalize_address(getattr(device, "address", None))
             sensor = self.devices.get(address)

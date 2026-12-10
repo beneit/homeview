@@ -215,19 +215,22 @@ def test_ble():
     node = FakeBleDevice("D1:A2:B3:C4:D5:E6")
     t = 1000.0
     for i, rssi in enumerate((-70, -72, -74)):
-        scanner.on_advertisement(node, FakeAdvertisement(bthome(10, 83, 21.0, 50, 3940), rssi), now=t + i * 0.02)
-    scanner.on_advertisement(FakeBleDevice("00:11:22:33:44:55"),
+        scanner.handle(node, FakeAdvertisement(bthome(10, 83, 21.0, 50, 3940), rssi), now=t + i * 0.02)
+    scanner.handle(FakeBleDevice("00:11:22:33:44:55"),
                              FakeAdvertisement(bthome(10, 83, 21.0, 50, 3940)), now=t)
     check("one record per burst, unknown nodes dropped", len(queue) == 1, queue)
     check("the first reading has no link stats yet",
           not {"RSSI", "Repeats", "Lost"} & set(queue[0][1]), queue[0][1])
-    scanner.on_advertisement(node, FakeAdvertisement(bthome(13, 83, 21.1, 50, 3940), -60), now=t + 15)
+    scanner.handle(node, FakeAdvertisement(bthome(13, 83, 21.1, 50, 3940), -60), now=t + 15)
     stats = queue[-1][1]
     check("the next burst carries the previous one's stats",
           stats.get("Repeats") == 3 and stats.get("RSSI") == -72.0 and stats.get("Lost") == 2, stats)
-    scanner.on_advertisement(node, FakeAdvertisement(bthome(13, 83, 21.1, 50, 3940)), now=t + 30)
+    scanner.handle(node, FakeAdvertisement(bthome(13, 83, 21.1, 50, 3940)), now=t + 30)
     check("the same packet id much later is a restart, not a repeat", len(queue) == 3, queue)
     check("queue items carry the persist flag", queue[0][2] is True, queue[0])
+    import inspect
+    check("the bleak callback takes exactly two parameters",
+          len(inspect.signature(scanner.on_advertisement).parameters) == 2)
 
 
 def test_dht():
