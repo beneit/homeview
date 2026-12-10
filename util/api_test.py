@@ -39,11 +39,11 @@ from app.automation.state import WorldState, field_catalog
 #  Fixtures                                                              #
 # ---------------------------------------------------------------------- #
 DEVICES = {
-    "nRF52_3": {"name": "Living Room", "role": "sensor", "type": "BLE", "id": 3,
+    "nRF52_3": {"name": "Living Room", "role": "sensor", "type": "BLE", "id": "D1:A2:B3:C4:D5:E6",
                 "read_interval_sec": 5, "bucket": "sensor_data_nRF52_3",
                 "measurements": {"Temperature": "C", "Humidity": "%",
                                  "DewPoint": "C", "AbsoluteHumidity": "g/m3",
-                                 "Battery": "12BitADC"}},
+                                 "Battery": "%"}},
     "aqara_door_1": {"name": "Window", "role": "sensor", "type": "zigbee",
                      "device_class": "contact", "id": "0xdddd",
                      "bucket": "sensor_data_aqara_door_1",
@@ -346,7 +346,7 @@ def test_sensors():
     latest = {
         "sensor_data_nRF52_3": {
             "Temperature": (21.456, now - timedelta(seconds=20)),
-            "Battery": (2950.0, now - timedelta(seconds=20)),
+            "Battery": (83.0, now - timedelta(seconds=20)),
         },
         "sensor_data_aqara_door_1": {
             "contact": (False, now - timedelta(hours=3)),
@@ -363,8 +363,8 @@ def test_sensors():
         check("only sensors are listed", set(by_node) == {"nRF52_3", "aqara_door_1"}, list(by_node))
         check("a fresh sensor is not stale", living and living["stale"] is False)
         check("a sensor silent for hours is stale", window and window["stale"] is True)
-        check("a raw ADC battery is shown bare",
-              living["battery"]["text"] == "2950", living["battery"])
+        check("a BLE battery is shown in %",
+              living["battery"]["text"] == "83 %", living["battery"])
         check("a Zigbee battery is shown in %", window["battery"]["text"] == "87 %")
         temp = next(m for m in living["measurements"] if m["field"] == "Temperature")
         check("numbers are written with their display unit", temp["text"] == "21.46 °C", temp)

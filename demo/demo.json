@@ -1,5 +1,6 @@
 {
   "banner": "Demo: a made-up shop with made-up data",
+  "speed": 60,
   "loop": {
     "start": "2026-11-02T00:00:00+01:00",
     "weeks": 4

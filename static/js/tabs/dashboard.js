@@ -25,6 +25,7 @@
  */
 import * as api from "../api.js";
 import * as ui from "../ui.js";
+import * as clock from "../clock.js";
 
 const { h } = ui;
 
@@ -54,7 +55,8 @@ export async function mount(container, app) {
     }
     container.append(h("iframe", {
       class: "widget",
-      src: `widgets/${comp.src}?refresh=${comp.refresh_sec || 0}`,
+      // The widgets poll on their own; in the demo the clock runs faster, so they do too.
+      src: `widgets/${comp.src}?refresh=${comp.refresh_sec ? clock.wallMs(comp.refresh_sec * 1000) / 1000 : 0}`,
       style: { height: `${comp.height || 300}px` },
       title: section,
     }));

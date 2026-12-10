@@ -248,6 +248,13 @@ class Demo:
         self.loop_weeks = weeks
         self.loop_sec = weeks * 7 * DAY
         self.loop_days = weeks * 7
+        # How many times faster than real time the demo's clock runs
+        # (static/js/clock.js). A whole number, so the data lines up again
+        # where a loop of real time ends.
+        speed = self.settings.get("speed", 1)
+        if not isinstance(speed, int) or isinstance(speed, bool) or speed < 1:
+            raise ExportError(f"demo.json: speed must be a whole number of at least 1, got {speed!r}")
+        self.speed = speed
 
     def _check_effects(self):
         for index, effect in enumerate(self.settings.get("effects") or []):
@@ -714,6 +721,7 @@ def write_settings(demo, out):
             "days": demo.loop_days,
         },
         "effects": demo.settings.get("effects") or [],
+        "speed": demo.speed,
         "data": {"day_sec": DAY, "coarse_step": COARSE_STEP},
         "build": {
             "date": built.strftime("%Y-%m-%dT%H:%M:%SZ"),

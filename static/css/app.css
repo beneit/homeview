@@ -60,6 +60,7 @@ body { background: var(--bg); color: var(--text); font-family: var(--font); font
 .demo-banner[hidden] { display: none; }
 .demo-banner .grow { flex: 1; }
 .demo-banner .demo-build { color: #8aa6c8; }
+.demo-banner .demo-clock { font-variant-numeric: tabular-nums; color: #cfe0f5; margin-right: 12px; white-space: nowrap; }
 .banner.warn { color: var(--amber); text-align: center; }
 .banner.error {
   color: var(--red); background: #2a1a1a; border: 1px solid var(--red);

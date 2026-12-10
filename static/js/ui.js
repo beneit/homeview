@@ -9,6 +9,7 @@
  * rebuild from ever landing between a click and its handler.
  */
 import * as api from "./api.js";
+import * as clock from "./clock.js";
 
 /* ------------------------------------------------------------------ *
  *  DOM                                                                *
@@ -136,7 +137,7 @@ function formatInZone(date, options) {
  */
 export function ago(timestamp, never = "never") {
   if (!timestamp) return never;
-  const delta = Math.max(0, Date.now() / 1000 - timestamp);
+  const delta = Math.max(0, clock.now() / 1000 - timestamp);
   if (delta < 60) return `${Math.floor(delta)}s ago`;
   if (delta < 3600) return `${Math.floor(delta / 60)}m ago`;
   const date = new Date(timestamp * 1000);
@@ -184,7 +185,7 @@ export function poll(fn, ms) {
       }
       running = false;
     }
-    if (!stopped && ms > 0) timer = setTimeout(tick, ms);
+    if (!stopped && ms > 0) timer = setTimeout(tick, clock.wallMs(ms));
   }
   function onVisible() {
     if (document.visibilityState === "visible") tick();

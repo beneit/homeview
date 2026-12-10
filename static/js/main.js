@@ -14,6 +14,7 @@
  */
 import * as api from "./api.js";
 import * as ui from "./ui.js";
+import * as clock from "./clock.js";
 
 const TABS = [
   { id: "dashboard", label: "Dashboard" },
@@ -84,8 +85,7 @@ function showShellStatus(caps) {
  * forget what this browser changed. Live, demoInfo() is null and this
  * shows nothing.
  */
-async function showDemoBanner() {
-  const info = await api.demoInfo();
+async function showDemoBanner(info) {
   if (!info) return;
   const build = info.build || {};
   const version = build.version || build.commit;
@@ -94,16 +94,27 @@ async function showDemoBanner() {
     title: "Forget the switches and automation edits made in this browser",
     onclick: async () => { await api.resetDemo(); location.reload(); },
   }, "Reset demo");
+  // The demo's clock runs fast (js/clock.js), so it says what time it is.
+  const time = clock.speed() > 1 ? ui.h("span", { class: "demo-clock", title: "The demo runs faster than real time" }) : null;
   ui.replace(demoBanner,
     ui.h("span", { class: "grow" }, info.banner,
       version ? ui.h("span", { class: "demo-build" }, ` · ${version}, built ${(build.date || "").slice(0, 10)}`) : null),
-    reset);
+    time, reset);
   demoBanner.hidden = false;
+  if (time) {
+    const fmt = new Intl.DateTimeFormat("de-DE", { weekday: "short", day: "2-digit", month: "2-digit",
+      hour: "2-digit", minute: "2-digit", timeZone: info.timezone || undefined });
+    const tick = () => { time.textContent = `${fmt.format(clock.now())} · ${clock.speed()}× speed`; };
+    tick();
+    setInterval(tick, 1000);
+  }
 }
 
 async function start() {
   buildNav();
-  showDemoBanner();
+  const demo = await api.demoInfo();
+  clock.useDemo(demo);          // live: null, the clock stays the computer's
+  showDemoBanner(demo);
   await api.refreshCapabilities();
   try {
     const config = await api.get("config");

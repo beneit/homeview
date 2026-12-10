@@ -50,7 +50,7 @@ def battery_value(readings, measurements):
 
 
 def battery_text(value, unit):
-    """BLE battery is a raw 12-bit ADC reading, shown bare; Zigbee is in %."""
+    """Batteries are in % (BLE and Zigbee); a raw ADC unit (old BLE firmware) is shown bare."""
     if value is None:
         return "—"
     try:

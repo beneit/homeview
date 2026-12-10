@@ -42,6 +42,20 @@ function save() {
   }
 }
 
+/**
+ * Forget what was done "after" `ms`. The demo's clock jumps back one loop
+ * length now and then (js/clock.js); without this, a switch made before the
+ * jump would replay itself when the clock gets to that moment again.
+ */
+export function forgetAfter(ms) {
+  const commands = state.commands.filter((c) => c.at <= ms);
+  const toggled = Object.entries(state.toggledAt).filter(([, at]) => at <= ms);
+  if (commands.length === state.commands.length && toggled.length === Object.keys(state.toggledAt).length) return;
+  state.commands = commands;
+  state.toggledAt = Object.fromEntries(toggled);
+  save();
+}
+
 /** Forget everything changed in this browser. */
 export function reset() {
   state = fresh();
@@ -78,7 +92,7 @@ export async function switchState(node, ms) {
  * Switch a plug: "on", "off" or "toggle".
  * @returns {Promise<string>} the new state, "ON" or "OFF"
  */
-export async function command(node, cmd, ms = Date.now()) {
+export async function command(node, cmd, ms = clock.now()) {
   let next;
   if (cmd === "toggle") {
     const current = await switchState(node, ms);
@@ -101,7 +115,7 @@ const LIGHT_FIELDS = ["brightness", "color_temp", "hue", "saturation"];
  * temperature puts the bulb into white mode, a hue into colour mode.
  * @returns {Promise<string>} the new on/off state, "ON" or "OFF"
  */
-export async function setLight(node, generic, ms = Date.now()) {
+export async function setLight(node, generic, ms = clock.now()) {
   const current = await switchState(node, ms);
   let next = current && current.state === "ON" ? "ON" : "OFF";
   const on = generic.state_on;
@@ -210,7 +224,7 @@ export function toggledAt(id) {
   return state.toggledAt[id] || null;
 }
 
-export function markToggled(id, ms = Date.now()) {
+export function markToggled(id, ms = clock.now()) {
   state.toggledAt[id] = ms;
   save();
 }

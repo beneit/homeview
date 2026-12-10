@@ -59,7 +59,7 @@
       "length": 75,
       "hinge": "left",
       "swing": "out",
-      "opening_fill": "#e5f1ff",
+      "opening_fill": "#576270",
       "bind": {
         "node": "front_door",
         "field": "contact"
@@ -76,7 +76,7 @@
       "length": 75,
       "hinge": "right",
       "swing": "out",
-      "opening_fill": "#e5f1ff",
+      "opening_fill": "#576270",
       "bind": {
         "node": "front_door",
         "field": "contact"
@@ -91,7 +91,7 @@
       ],
       "angle": 0,
       "length": 120,
-      "opening_fill": "#e5f1ff",
+      "opening_fill": "#576270",
       "bind": {
         "node": "shop_window_left",
         "field": "contact"
@@ -106,7 +106,7 @@
       ],
       "angle": 0,
       "length": 220,
-      "opening_fill": "#e5f1ff",
+      "opening_fill": "#576270",
       "bind": {
         "node": "shop_window_right",
         "field": "contact"
@@ -121,7 +121,7 @@
       ],
       "angle": 90,
       "length": 220,
-      "opening_fill": "#e5f1ff",
+      "opening_fill": "#576270",
       "bind": {
         "node": "shop_window_side",
         "field": "contact"
@@ -138,7 +138,7 @@
       "length": 90,
       "hinge": "left",
       "swing": "in",
-      "opening_fill": "#e5f1ff",
+      "opening_fill": "#576270",
       "bind": {
         "node": "shop_hallway_door",
         "field": "contact"
@@ -155,7 +155,7 @@
       "length": 90,
       "hinge": "right",
       "swing": "out",
-      "opening_fill": "#fef5d0",
+      "opening_fill": "#6f6641",
       "bind": {
         "node": "storage_door",
         "field": "contact"
@@ -170,7 +170,7 @@
       ],
       "angle": 90,
       "length": 120,
-      "opening_fill": "#fef5d0",
+      "opening_fill": "#6f6641",
       "bind": {
         "node": "storage_window",
         "field": "contact"
@@ -187,7 +187,7 @@
       "length": 90,
       "hinge": "right",
       "swing": "in",
-      "opening_fill": "#e4fcec",
+      "opening_fill": "#556d5d",
       "bind": {
         "node": "back_door",
         "field": "contact"
@@ -204,7 +204,7 @@
       "length": 90,
       "hinge": "right",
       "swing": "in",
-      "opening_fill": "#ffeaea",
+      "opening_fill": "#705b5b",
       "bind": {
         "node": "office_door",
         "field": "contact"
@@ -219,7 +219,7 @@
       ],
       "angle": 0,
       "length": 120,
-      "opening_fill": "#ffeaea",
+      "opening_fill": "#705b5b",
       "bind": {
         "node": "office_window",
         "field": "contact"
@@ -236,7 +236,7 @@
       "length": 90,
       "hinge": "left",
       "swing": "in",
-      "opening_fill": "#f1efff",
+      "opening_fill": "#636070",
       "bind": {
         "node": "bathroom_door",
         "field": "contact"
@@ -251,7 +251,7 @@
       ],
       "angle": 0,
       "length": 120,
-      "opening_fill": "#f1efff",
+      "opening_fill": "#636070",
       "bind": {
         "node": "bathroom_window",
         "field": "contact"

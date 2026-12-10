@@ -47,7 +47,7 @@ DEVICES = {
         "measurements": {"state_on": "onoff", "power": "W"},
     },
     "nRF52_3": {
-        "name": "Living Room", "role": "sensor", "type": "BLE", "id": 3,
+        "name": "Living Room", "role": "sensor", "type": "BLE", "id": "D1:A2:B3:C4:D5:E6",
         "read_interval_sec": 5,
         "measurements": {"Temperature": "C", "Humidity": "%RH"},
     },

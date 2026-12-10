@@ -3,28 +3,28 @@
     "name": "Outside",
     "role": "sensor",
     "type": "BLE",
-    "id": 101,
+    "id": "EF:D5:92:43:21:B5",
     "read_interval_sec": 60,
     "measurements": {
       "Temperature": "C",
       "Humidity": "%RH",
       "DewPoint": "C",
       "AbsoluteHumidity": "g/m3",
-      "Battery": "12BitADC"
+      "Battery": "%"
     }
   },
   "shop_floor": {
     "name": "Shop floor",
     "role": "sensor",
     "type": "BLE",
-    "id": 102,
+    "id": "D3:75:BB:D4:FB:96",
     "read_interval_sec": 60,
     "measurements": {
       "Temperature": "C",
       "Humidity": "%RH",
       "DewPoint": "C",
       "AbsoluteHumidity": "g/m3",
-      "Battery": "12BitADC"
+      "Battery": "%"
     }
   },
   "front_door": {
@@ -269,14 +269,14 @@
     "name": "Storage room",
     "role": "sensor",
     "type": "BLE",
-    "id": 103,
+    "id": "D3:24:50:F7:29:61",
     "read_interval_sec": 60,
     "measurements": {
       "Temperature": "C",
       "Humidity": "%RH",
       "DewPoint": "C",
       "AbsoluteHumidity": "g/m3",
-      "Battery": "12BitADC"
+      "Battery": "%"
     }
   },
   "storage_door": {
@@ -433,14 +433,14 @@
     "name": "Hallway",
     "role": "sensor",
     "type": "BLE",
-    "id": 104,
+    "id": "F1:29:00:BC:83:EA",
     "read_interval_sec": 60,
     "measurements": {
       "Temperature": "C",
       "Humidity": "%RH",
       "DewPoint": "C",
       "AbsoluteHumidity": "g/m3",
-      "Battery": "12BitADC"
+      "Battery": "%"
     }
   },
   "back_door": {
@@ -479,14 +479,14 @@
     "name": "Office",
     "role": "sensor",
     "type": "BLE",
-    "id": 105,
+    "id": "D0:F4:FA:81:A5:08",
     "read_interval_sec": 60,
     "measurements": {
       "Temperature": "C",
       "Humidity": "%RH",
       "DewPoint": "C",
       "AbsoluteHumidity": "g/m3",
-      "Battery": "12BitADC"
+      "Battery": "%"
     }
   },
   "office_door": {
@@ -573,14 +573,14 @@
     "name": "Bathroom",
     "role": "sensor",
     "type": "BLE",
-    "id": 106,
+    "id": "D6:4A:50:9C:01:D5",
     "read_interval_sec": 60,
     "measurements": {
       "Temperature": "C",
       "Humidity": "%RH",
       "DewPoint": "C",
       "AbsoluteHumidity": "g/m3",
-      "Battery": "12BitADC"
+      "Battery": "%"
     }
   },
   "bathroom_door": {

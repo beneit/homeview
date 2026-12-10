@@ -57,7 +57,7 @@
       }
     },
     "plots": {
-      "refresh_sec": 300,
+      "refresh_sec": 60,
       "default_range": "-24h",
       "target_max_points": 1500,
       "presets": [

@@ -16,6 +16,7 @@ import { ApiError } from "../api.js";
 import * as replay from "./replay.js";
 import * as simulate from "./simulate.js";
 import * as modeRules from "./modes.js";
+import * as clock from "../clock.js";
 
 // WorldState's statuses (app/automation/state.py).
 const OK = "ok";
@@ -32,8 +33,10 @@ const COMMANDS = ["on", "off", "toggle"];
 /** What every route needs: settings, decisions, the effects, and "now". */
 async function context() {
   const [s, w, config] = await Promise.all([replay.settings(), replay.world(), replay.doc("data/config.json")]);
+  const now = clock.now();
+  simulate.forgetAfter(now);
   const fx = await simulate.effects(s.effects);
-  return { s, w, config, fx, now: Date.now(), tz: w.timezone };
+  return { s, w, config, fx, now, tz: w.timezone };
 }
 
 const round = (value, digits) => {

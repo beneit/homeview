@@ -51,7 +51,7 @@
 #  -----------------------------------------------------------------
 #    climate   environment: indoor (reports its area's simulated air) or
 #              outdoor (reports the real outdoor data, demo.outdoor)
-#              battery: {start, drain_per_week}       12-bit ADC counts
+#              battery: {start, drain_per_week}       percent
 #    contact   pattern: customer_door | staff_door | window
 #                customer_door  opened by customers (people.customers)
 #                staff_door     opened by staff on their way (people.*.doors)
@@ -106,6 +106,9 @@ demo:
   # winter time (CET) so no clock change falls inside the loop.
   loop_start: 2026-11-02
   loop_weeks: 4
+  # How many times faster than real time the demo's clock runs (a whole
+  # number). 60 with the 60 s sensors: about one new reading per second.
+  speed: 60
   # Model training stretch, directly before the loop. The simulation runs
   # through both in one go, after a few warm-up days that are not written.
   training_weeks: 4
@@ -234,7 +237,8 @@ floorplan:
 # -----------------------------------------------------------------------------
 #  `kind:` of an area is shop for now; industrial is reserved for the factory
 #  floor planned for a later version. `floor:` is the floor colour as it
-#  appears in the drawing (fill blended at its opacity over white).
+#  appears in the drawing: its fill blended at its opacity over the page
+#  behind it, the app's dark #111111 (the drawing's floors are translucent).
 #  physics: floor_m2 (from the drawing), and optionally height_m,
 #  moisture_g_h (a steady source, e.g. damp walls), or any of the physics
 #  defaults above for this room alone.
@@ -250,12 +254,12 @@ areas:
         floorplan: {at: [1075, 230]}   # in the yard beside the storage room
         data:
           environment: outdoor
-          battery: {start: 2960, drain_per_week: 6}
+          battery: {start: 91, drain_per_week: 1.4}
 
   shop_floor:
     name: Shop floor
     kind: shop
-    floor: "#e5f1ff"
+    floor: "#576270"
     physics: {floor_m2: 35}
     devices:
       shop_floor:
@@ -264,7 +268,7 @@ areas:
         floorplan: {at: [328, 617]}
         data:
           environment: indoor
-          battery: {start: 2930, drain_per_week: 6}
+          battery: {start: 85, drain_per_week: 1.4}
       front_door:
         kind: contact
         name: Entrance
@@ -276,7 +280,7 @@ areas:
           connects: outside
           open_sec: [3, 10]
           open_m3_h: 1200          # seconds-long openings never reach full flow
-          battery: {start: 92, drain_per_week: 0.3}
+          battery: {start: 92, drain_per_week: 1.0}
       shop_window_left:
         kind: contact
         name: Shop window left of the entrance
@@ -285,7 +289,7 @@ areas:
           pattern: window
           connects: outside
           airing: {per_day: 0.7, minutes: [10, 30]}
-          battery: {start: 88, drain_per_week: 0.1}
+          battery: {start: 88, drain_per_week: 0.8}
       shop_window_right:
         kind: contact
         name: Shop window right of the entrance
@@ -294,7 +298,7 @@ areas:
           pattern: window          # the big display window, rarely opened
           connects: outside
           airing: {per_week: 1, minutes: [10, 40]}
-          battery: {start: 81, drain_per_week: 0.1}
+          battery: {start: 81, drain_per_week: 0.8}
       shop_window_side:
         kind: contact
         name: Shop side window
@@ -303,7 +307,7 @@ areas:
           pattern: window
           connects: outside
           airing: {per_day: 1, minutes: [5, 20]}
-          battery: {start: 77, drain_per_week: 0.1}
+          battery: {start: 77, drain_per_week: 0.8}
       shop_hallway_door:
         kind: contact
         name: Shop to hallway door
@@ -312,7 +316,7 @@ areas:
           pattern: staff_door
           connects: hallway
           open_sec: [3, 8]
-          battery: {start: 90, drain_per_week: 0.3}
+          battery: {start: 90, drain_per_week: 1.0}
       lamp_shop_1:
         kind: plug
         name: Shop lamp 1
@@ -366,7 +370,7 @@ areas:
   storage:
     name: Storage room
     kind: shop
-    floor: "#fef5d0"
+    floor: "#6f6641"
     physics: {floor_m2: 28.9, moisture_g_h: 25}   # damp old walls
     devices:
       storage:
@@ -375,7 +379,7 @@ areas:
         floorplan: {at: [449, 236]}
         data:
           environment: indoor
-          battery: {start: 2940, drain_per_week: 7}
+          battery: {start: 87, drain_per_week: 1.4}
       storage_door:
         kind: contact
         name: Storage room door
@@ -384,7 +388,7 @@ areas:
           pattern: staff_door
           connects: hallway
           open_sec: [4, 12]
-          battery: {start: 71, drain_per_week: 0.3}
+          battery: {start: 71, drain_per_week: 1.0}
       storage_window:
         kind: contact
         name: Storage room window
@@ -394,7 +398,7 @@ areas:
           pattern: window
           connects: outside
           airing: {per_week: 1, minutes: [15, 60]}
-          battery: {start: 64, drain_per_week: 0.1}
+          battery: {start: 64, drain_per_week: 0.8}
       lamp_storage_1:
         kind: plug
         name: Storage lamp 1
@@ -445,7 +449,7 @@ areas:
   hallway:
     name: Hallway
     kind: shop
-    floor: "#e4fcec"
+    floor: "#556d5d"
     physics: {floor_m2: 6.25}
     devices:
       hallway:
@@ -454,7 +458,7 @@ areas:
         floorplan: {at: [995, 466]}
         data:
           environment: indoor
-          battery: {start: 2910, drain_per_week: 6}
+          battery: {start: 80, drain_per_week: 1.4}
       back_door:
         kind: contact
         name: Back door
@@ -463,7 +467,7 @@ areas:
           pattern: staff_door
           connects: outside
           open_sec: [6, 60]        # deliveries keep it open longer
-          battery: {start: 95, drain_per_week: 0.3}
+          battery: {start: 95, drain_per_week: 1.0}
       lamp_hallway:
         kind: plug
         name: Hallway lamp
@@ -475,7 +479,7 @@ areas:
   office:
     name: Office
     kind: shop
-    floor: "#ffeaea"
+    floor: "#705b5b"
     physics: {floor_m2: 11.3}
     devices:
       office:
@@ -484,7 +488,7 @@ areas:
         floorplan: {at: [907, 716]}
         data:
           environment: indoor
-          battery: {start: 2900, drain_per_week: 6}
+          battery: {start: 78, drain_per_week: 1.4}
       office_door:
         kind: contact
         name: Office door
@@ -493,7 +497,7 @@ areas:
           pattern: staff_door
           connects: hallway
           open_sec: [3, 8]
-          battery: {start: 86, drain_per_week: 0.3}
+          battery: {start: 86, drain_per_week: 1.0}
       office_window:
         kind: contact
         name: Office window
@@ -502,7 +506,7 @@ areas:
           pattern: window
           connects: outside
           airing: {per_day: 2, minutes: [5, 15]}
-          battery: {start: 83, drain_per_week: 0.2}
+          battery: {start: 83, drain_per_week: 0.9}
       lamp_office:
         kind: plug
         name: Office lamp
@@ -531,7 +535,7 @@ areas:
   bathroom:
     name: Bathroom
     kind: shop
-    floor: "#f1efff"
+    floor: "#636070"
     physics: {floor_m2: 7.5}
     devices:
       bathroom:
@@ -540,7 +544,7 @@ areas:
         floorplan: {at: [1140, 716]}
         data:
           environment: indoor
-          battery: {start: 2890, drain_per_week: 6}
+          battery: {start: 90, drain_per_week: 1.4}
       bathroom_door:
         kind: contact
         name: Bathroom door
@@ -549,7 +553,7 @@ areas:
           pattern: staff_door
           connects: hallway
           open_sec: [3, 8]
-          battery: {start: 79, drain_per_week: 0.3}
+          battery: {start: 79, drain_per_week: 1.0}
       bathroom_window:
         kind: contact
         name: Bathroom window
@@ -558,7 +562,7 @@ areas:
           pattern: window
           connects: outside
           airing: {per_day: 1, minutes: [30, 120]}   # left tilted for a while
-          battery: {start: 90, drain_per_week: 0.1}
+          battery: {start: 90, drain_per_week: 0.8}
       heater_bathroom:
         kind: plug
         name: Bathroom heater

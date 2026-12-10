@@ -3,14 +3,19 @@
         "name": "REPLACE_WITH_ROOM_NAME",
         "role": "sensor",
         "type": "BLE",
-        "id": 1,
+        "id": "REPLACE_WITH_BLE_ADDRESS",
         "read_interval_sec": 5,
         "measurements": {
             "Temperature": "C",
             "Humidity": "%RH",
             "DewPoint": "C",
             "AbsoluteHumidity": "g/m3",
-            "Battery": "12BitADC"
+            "Battery": "%",
+            "BatteryVoltage": "V",
+            "Problem": "bool",
+            "RSSI": "dBm",
+            "Repeats": "count",
+            "Lost": "count"
         }
     },
     "dht11_sensor_1": {

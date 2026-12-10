@@ -12,6 +12,7 @@ generate_demo_files/*
 Claude outputs/*
 static/widgets/floorplan.svg
 designs/
+device_code/
 logs/
 site/
 config/*.bak

@@ -286,8 +286,8 @@ class Model:
                 if kind == "climate":
                     env = data.get("environment")
                     bat = data.get("battery") or {}
-                    entry = {"node": key, "battery": (bat.get("start", 2950),
-                                                      bat.get("drain_per_week", 6))}
+                    entry = {"node": key, "battery": (bat.get("start", 90),
+                                                      bat.get("drain_per_week", 0.7))}
                     if env == "outdoor":
                         if self.outdoor_sensor:
                             errs.append(f"{key}: only one outdoor sensor is supported")
@@ -921,7 +921,7 @@ class Simulation:
             else:
                 temp, hum = outdoor_T, outdoor_H
             start, drain = c["battery"]
-            battery = int(round(start - drain * self._weeks(t) + self.rng.gauss(0, 3)))
+            battery = int(clamp(round(start - drain * self._weeks(t) + self.rng.gauss(0, 0.4)), 0, 100))
             self._report(node, t, {"Temperature": round(temp, 2), "Humidity": round(hum, 2),
                                    "Battery": battery})
 

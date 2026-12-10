@@ -24,7 +24,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from app.automation.state import WorldState, field_catalog
 from app.devices import CommandError, Devices, build, derive
 from app.devices.commands import dispatch_specs, spec_command
-from app.devices.ble.nrf import MANUFACTURER_ID, NrfSensor, decode_ble_data
+from app.devices.ble.nrf import BTHOME_UUID, NrfSensor, decode_ble_data, decode_bthome
 from app.devices.ble.scanner import BleScanner
 from app.devices.dht import DhtDevice
 from app.devices.tapo import power as power_model
@@ -51,7 +51,8 @@ def section(title):
 #  Fixtures                                                              #
 # ---------------------------------------------------------------------- #
 CLIMATE = {"Temperature": "C", "Humidity": "%RH", "DewPoint": "C",
-           "AbsoluteHumidity": "g/m3", "Battery": "12BitADC"}
+           "AbsoluteHumidity": "g/m3", "Battery": "%", "BatteryVoltage": "V",
+           "Problem": "bool", "RSSI": "dBm", "Repeats": "count", "Lost": "count"}
 PLUG = {"state_on": "onoff", "power": "W", "current": "A", "voltage": "V",
         "energy": "kWh", "linkquality": "lqi"}
 CONTACT = {"contact": "bool", "battery": "%", "linkquality": "lqi",
@@ -60,7 +61,7 @@ CONTACT = {"contact": "bool", "battery": "%", "linkquality": "lqi",
 REMOTE = {"action": "event", "battery": "%", "linkquality": "lqi"}
 
 DEVICES = {
-    "nRF52_3": {"name": "Living Room", "role": "sensor", "type": "BLE", "id": 3,
+    "nRF52_3": {"name": "Living Room", "role": "sensor", "type": "BLE", "id": "d1:a2:b3:c4:d5:e6",
                 "read_interval_sec": 5, "measurements": dict(CLIMATE)},
     "dht": {"name": "Hall", "role": "sensor", "type": "DHT11", "id": "dht11_1",
             "read_interval_sec": 0.01,
@@ -127,10 +128,26 @@ def same(a, b):
     return a == b and all(type(a[k]) is type(b[k]) for k in a)
 
 
+def bthome(packet_id, battery, temp, hum, mv, problem=False, charging=False, low=False):
+    """The bytes bthome_sensor.ino sends (after the UUID)."""
+    out = bytes([0x40, 0x00, packet_id, 0x01, battery])
+    if temp is not None:
+        out += bytes([0x02]) + struct.pack("<h", int(round(temp * 100)))
+        out += bytes([0x03]) + struct.pack("<H", int(round(hum * 100)))
+    out += bytes([0x0C]) + struct.pack("<H", mv)
+    out += bytes([0x15, int(low), 0x16, int(charging), 0x26, int(problem)])
+    return out
+
+
 class FakeAdvertisement:
-    def __init__(self, node_id, flags, battery, temp, hum):
-        self.manufacturer_data = {MANUFACTURER_ID: struct.pack(
-            "<HBHhH", node_id, flags, battery, int(round(temp * 100)), int(round(hum * 100)))}
+    def __init__(self, payload, rssi=-70):
+        self.service_data = {BTHOME_UUID: payload}
+        self.rssi = rssi
+
+
+class FakeBleDevice:
+    def __init__(self, address):
+        self.address = address
 
 
 class FakeZigbee:
@@ -160,35 +177,56 @@ class FakeZigbee:
 #  Records                                                               #
 # ---------------------------------------------------------------------- #
 def test_ble():
-    section("BLE nRF52")
+    section("BLE nRF52 (BTHome v2)")
     sensor = build("nRF52_3", DEVICES["nRF52_3"])
     check("BLE builds an NrfSensor", isinstance(sensor, NrfSensor))
-    for flags, label in ((0b11, "a good reading"), (0b10, "a reading with the sensor flagged bad")):
-        decoded = decode_ble_data(FakeAdvertisement(3, flags, 2950, 21.37, 48.2))
-        new = sensor.to_record(decoded)
-        old = old_pipeline(DEVICES["nRF52_3"], decoded)
-        check(f"{label}: the same record as before", same(new, old), (new, old))
-    decoded = decode_ble_data(FakeAdvertisement(3, 0b11, 2950, 21.37, 48.2))
-    check("device_id, sensor_ok, batt_ok are not recorded (not listed)",
-          not {"device_id", "sensor_ok", "batt_ok"} & set(sensor.to_record(decoded)))
+    check("a BLE address is a valid id", not sensor.config_errors(), sensor.config_errors())
+    numbered = build("x", {"type": "BLE", "id": 3, "measurements": {"Temperature": "C"}})
+    check("an old node number is a config error", numbered.config_errors())
 
-    lean = build("x", {"type": "BLE", "id": 3,
-                       "measurements": {"Temperature": "C", "Humidity": "%RH"}})
-    check("DewPoint is not computed when it is not listed",
-          set(lean.to_record(decoded)) == {"Temperature", "Humidity"}, lean.to_record(decoded))
+    decoded = decode_bthome(bthome(7, 83, 21.37, 48.2, 3940))
+    check("decodes every object", decoded == {
+        "packet_id": 7, "battery": 83, "temperature": 21.37, "humidity": 48.2,
+        "voltage": 3.94, "battery_low": False, "battery_charging": False,
+        "problem": False}, decoded)
+    check("negative temperatures", decode_bthome(bthome(1, 50, -7.5, 90, 3800))["temperature"] == -7.5)
+    check("encrypted packets are ignored", decode_bthome(bytes([0x41, 0x00, 1])) is None)
+    check("other BTHome versions are ignored", decode_bthome(bytes([0x20, 0x00, 1])) is None)
+    check("an unknown object keeps what came before",
+          decode_bthome(bytes([0x40, 0x00, 5, 0xF0, 1, 0x01, 9])) == {"packet_id": 5})
+    check("no BTHome service data -> None",
+          decode_ble_data(type("A", (), {"service_data": {}})()) is None)
+
+    record = sensor.to_record({k: v for k, v in decoded.items() if k != "packet_id"})
+    check("record in app names, derived fields added",
+          record["Temperature"] == 21.37 and record["Battery"] == 83
+          and record["BatteryVoltage"] == 3.94 and record["Problem"] is False
+          and "DewPoint" in record and "AbsoluteHumidity" in record, record)
+    check("unlisted fields (Charging, BatteryLow) are not recorded",
+          not {"Charging", "BatteryLow"} & set(record), record)
+    failed = sensor.to_record(decode_bthome(bthome(8, 83, None, None, 3940, problem=True)))
+    check("a failed SHT31: no climate fields, Problem true",
+          "Temperature" not in failed and "DewPoint" not in failed and failed["Problem"] is True, failed)
 
     devices = Devices({"nRF52_3": DEVICES["nRF52_3"]})
     queue = []
     devices.emit = lambda node, record, persist=True: queue.append((node, record, persist))
-    scanner = BleScanner({3: devices.get("nRF52_3")})
-    adv = FakeAdvertisement(3, 0b11, 2950, 21.37, 48.2)
-    scanner.on_advertisement(None, adv)
-    scanner.on_advertisement(None, adv)
-    scanner.on_advertisement(None, FakeAdvertisement(9, 0b11, 2950, 20, 40))
-    check("the scanner drops the burst repeat and unknown nodes", len(queue) == 1, queue)
-    scanner.last_recorded[3] -= 1.0
-    scanner.on_advertisement(None, adv)
-    check("…and accepts the next reading", len(queue) == 2, queue)
+    scanner = BleScanner({"d1:a2:b3:c4:d5:e6": devices.get("nRF52_3")})
+    node = FakeBleDevice("D1:A2:B3:C4:D5:E6")
+    t = 1000.0
+    for i, rssi in enumerate((-70, -72, -74)):
+        scanner.on_advertisement(node, FakeAdvertisement(bthome(10, 83, 21.0, 50, 3940), rssi), now=t + i * 0.02)
+    scanner.on_advertisement(FakeBleDevice("00:11:22:33:44:55"),
+                             FakeAdvertisement(bthome(10, 83, 21.0, 50, 3940)), now=t)
+    check("one record per burst, unknown nodes dropped", len(queue) == 1, queue)
+    check("the first reading has no link stats yet",
+          not {"RSSI", "Repeats", "Lost"} & set(queue[0][1]), queue[0][1])
+    scanner.on_advertisement(node, FakeAdvertisement(bthome(13, 83, 21.1, 50, 3940), -60), now=t + 15)
+    stats = queue[-1][1]
+    check("the next burst carries the previous one's stats",
+          stats.get("Repeats") == 3 and stats.get("RSSI") == -72.0 and stats.get("Lost") == 2, stats)
+    scanner.on_advertisement(node, FakeAdvertisement(bthome(13, 83, 21.1, 50, 3940)), now=t + 30)
+    check("the same packet id much later is a restart, not a repeat", len(queue) == 3, queue)
     check("queue items carry the persist flag", queue[0][2] is True, queue[0])
 
 
@@ -275,7 +313,7 @@ def test_config_errors():
         "c": {"type": "zigbee", "device_class": "plug", "role": "actuator", "id": "0x1",
               "measurements": {"state": "onoff"}},
         "d": {"type": "nonsense", "measurements": {"x": "C"}},
-        "e": {"type": "BLE", "id": 3, "measurements": dict(CLIMATE)},
+        "e": {"type": "BLE", "id": "D1:A2:B3:C4:D5:E6", "measurements": dict(CLIMATE)},
     })
     errors = {}
     for node, message in devices.errors:

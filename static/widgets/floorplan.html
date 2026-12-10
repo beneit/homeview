@@ -71,7 +71,7 @@
        only the fallback for anything drawn outside an opening. */
     --wall: #535e51;
     --ink: #3f463c;
-    --halo: rgba(255,255,255,0.82);
+    --halo: rgba(255,255,255,0.9);
 
     --live: #2f8f5b;      /* a sensor is answering and says "open" */
     --warn: #c98a16;      /* a sensor exists and is not answering  */
@@ -116,6 +116,25 @@
     stroke-linecap: butt;
     opacity: 0.85;
   }
+
+  /* A light halo under every line of a door or window, as under the text:
+     the wall's dark grey and the open green then read on a light floor, a
+     dark floor and the page alike. Drawn as a wider copy of the line just
+     below it, so it follows the line's geometry and its state. */
+  .halo {
+    stroke: var(--halo);
+    fill: none;
+    stroke-linecap: round;
+  }
+  /* Only the moving part gets one -- a door's leaf, a window's pane; the
+     rails and jambs sit against the wall and would turn a window into
+     stripes. */
+  .halo.leaf-halo { stroke-width: 8; }
+  .halo.pane-halo { stroke-width: 5; stroke-linecap: butt; }
+  [data-state="open"] .leaf-halo { stroke-width: 9; }
+  [data-state="open"] .pane-halo { opacity: 0; }
+  [data-state="unsensored"] .leaf-halo { stroke-width: 6.5; opacity: 0.7; }
+  [data-state="unsensored"] .pane-halo { opacity: 0.6; }
 
   /* The four states. Geometry is identical between them wherever it can
      be; what changes is colour, weight and -- for a window -- whether the
@@ -214,13 +233,17 @@
     stroke-linejoin: round;
     transition: stroke 160ms ease;
   }
+  /* Text straight on the drawing: a dark ink with a wide light halo, so it
+     reads on a light floor, a dark floor and the page alike. Thin 11px text
+     disappeared on a larger, darker plan, hence the weight and size. */
   .switch-label {
-    fill: #4a5147;
-    font-size: 11px;
+    fill: #2f352d;
+    font-size: 12.5px;
+    font-weight: 600;
     text-anchor: middle;
     paint-order: stroke fill;
     stroke: var(--halo);
-    stroke-width: 2.6;
+    stroke-width: 3.6;
     stroke-linejoin: round;
   }
   .switch[data-state="on"] .switch-disc { stroke: var(--on); fill: #fff6e8; }
@@ -297,8 +320,8 @@
   /* A group's modes as a small stack of buttons; the one the devices are in is
      lit. None lit is honest too: the lamps show none of the modes. */
   .modes-title {
-    fill: #4a5147; font-size: 11px; font-weight: 600;
-    paint-order: stroke fill; stroke: var(--halo); stroke-width: 2.6; stroke-linejoin: round;
+    fill: #2f352d; font-size: 12.5px; font-weight: 700;
+    paint-order: stroke fill; stroke: var(--halo); stroke-width: 3.6; stroke-linejoin: round;
   }
   .mode-btn { cursor: pointer; }
   .mode-btn rect {
@@ -402,6 +425,13 @@ function el(tag, attrs, parent) {
 
 function line(parent, cls, x1, y1, x2, y2) {
   return el('line', {'class': cls, x1: r(x1), y1: r(y1), x2: r(x2), y2: r(y2)}, parent);
+}
+
+// A line of a door or window with its halo (.halo, see the stylesheet) drawn
+// just below it. Returns the line; the halo is its previousSibling.
+function haloLine(parent, cls, x1, y1, x2, y2) {
+  line(parent, 'halo ' + cls + '-halo', x1, y1, x2, y2);
+  return line(parent, cls, x1, y1, x2, y2);
 }
 
 function text(parent, cls, x, y, content) {
@@ -518,7 +548,7 @@ function drawDoor(element) {
        r(openEnd.x) + ' ' + r(openEnd.y)
   }, group);
 
-  var leaf = line(group, 'leaf', hinge.x, hinge.y, 0, 0);
+  var leaf = haloLine(group, 'leaf', hinge.x, hinge.y, 0, 0);
   setLeafAngle(leaf, hinge, hs, ss, L, element.state);
   return group;
 }
@@ -530,8 +560,10 @@ function drawDoor(element) {
 function setLeafAngle(leaf, hinge, hs, ss, L, state) {
   var degrees = state === 'closed' ? 0 : (state === 'unknown' ? 45 : 90);
   var rad = degrees * Math.PI / 180;
-  leaf.setAttribute('x2', r(hinge.x - hs * L * Math.cos(rad)));
-  leaf.setAttribute('y2', r(hinge.y + ss * L * Math.sin(rad)));
+  [leaf, leaf.previousSibling].forEach(function (node) {     // the leaf and its halo
+    node.setAttribute('x2', r(hinge.x - hs * L * Math.cos(rad)));
+    node.setAttribute('y2', r(hinge.y + ss * L * Math.sin(rad)));
+  });
 }
 
 function drawWindow(element) {
@@ -543,7 +575,7 @@ function drawWindow(element) {
   // told apart by colour alone.
   line(group, 'rail', -L / 2, -T / 2, L / 2, -T / 2);
   line(group, 'rail', -L / 2, T / 2, L / 2, T / 2);
-  line(group, 'pane', -L / 2, 0, L / 2, 0);
+  haloLine(group, 'pane', -L / 2, 0, L / 2, 0);
   return group;
 }
 
