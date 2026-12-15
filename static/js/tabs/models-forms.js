@@ -149,30 +149,28 @@ const EXPLAIN = {
     "multiple of the frequency.\n\nHorizons and targets define what the data set is: " +
     "changing them later makes a new data set (from template), not a new version.",
   frequency: "The time grid every channel is resampled to: readings are averaged (or, for step " +
-    "channels, the last value is held) into bins of this length, and gaps are judged on it.\n\n" +
+    "channels, the last value is held) into bins of this length, and gaps are determined based on it.\n\n" +
     "Lags, horizons and the stride are counted in these steps, so each must be a multiple of " +
     "it. A finer grid keeps more detail and makes the data set bigger; it rarely needs to be " +
     "finer than your shortest horizon divided by 15.",
-  channels: "The sensors the data set is made of. Pick one in the last row and a new empty " +
-    "row appears; already chosen sensors are not offered again. The unit boxes filter the " +
-    "list.\n\n" +
+  channels: "The sensors the data set is made of." +
     "Role: input (what models see), target (what they predict) or both.\n" +
     "Fill: linear interpolates between readings (sensors that report on a fixed interval); " +
     "step holds the last value (sensors that report on change).\n" +
     "Max gap: the longest silence still bridged; longer and the data breaks into a new " +
-    "segment. It follows the horizons for targets (1.5 × the shortest) until you change it.\n" +
+    "segment. The default follows the horizons for targets (1.5 × the shortest).\n" +
     "Scaled: standardised before training; off for yes/no and on/off values.",
   lags: "How far back the inputs look, in the same format as the horizons. For every input " +
     "channel, a model can see its value at each lag before the moment it predicts from: 0 is " +
     "the value now, 1h the value an hour earlier.\n\nSeveral lags let a model see trends " +
     "(rising, falling, how fast), e.g. 0, 15min, 1h, 3h. Each model can use a subset of what " +
-    "is offered here.",
+    "is defined here.",
   calendar: "Inputs computed from the time itself, so a model can learn routines. Each is " +
     "encoded as a sine and a cosine, so the end of a cycle sits next to its start (23:59 next " +
     "to 00:00, Sunday next to Monday).\n\n" +
     "Hour of day (local): wall-clock time in your timezone, minutes included. It jumps by an " +
-    "hour at a clock change, on purpose: routines follow the clock.\n" +
-    "Hour of day (UTC): close to solar time, for what the sun drives (outdoor temperature).\n" +
+    "hour at a clock change in order to follow daily routines.\n" +
+    "Hour of day (UTC): close to solar time, for what the sun drives.\n" +
     "Day of week: Monday to Sunday, local.\n" +
     "Day of year: the position in the year (leap years included); it tells a model little " +
     "unless the data set spans a year or more.",
@@ -184,11 +182,10 @@ const EXPLAIN = {
     "falls inside the test period.",
   exclusions: "Time periods left out of this data set: no segment contains them.\n\n" +
     "Global exclusions that overlap the time range and concern these sensors are added on " +
-    "their own while you have not changed the list; any others are offered below with " +
-    "“+ apply”. Own exclusions apply to this data set only.",
-  stride: "How often a training example is cut from the grid. Each example is one moment t: the " +
-    "inputs at t (and their lags) and the targets at t + each horizon. At 5min, one example " +
-    "per 5 minutes.\n\nNeighbouring examples are almost the same, so a stride above the " +
+    "automatically; Remove them or add your own that apply to this data set only.",
+  stride: "How often a training sample is built from the grid. Each datum is one moment t: the " +
+    "inputs at t (and their lags) and the targets at t + each horizon. At 5min, one sample " +
+    "per 5 minutes.\n\nNeighbouring samples are almost the same, so a stride above the " +
     "frequency costs little accuracy and saves memory and training time. The test set's cap " +
     "counts examples, so the stride also decides how much time the test set spans.",
   halflife: "How fast the live metric forgets. Each model's error on live predictions is an " +

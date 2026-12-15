@@ -25,15 +25,10 @@ const { h } = ui;
 const JOBS_MS = 2000;
 
 const EXPLAIN = {
-  jobs: "Building a data set (and later training a model) is a job. Jobs run in the " +
-    "background on the Pi, one at a time and at low priority, so the dashboard stays " +
-    "responsive; they keep running when you leave this tab.\n\n" +
-    "Running and queued jobs are always listed. A failed one stays until you restart it " +
-    "(the new job takes its place) or dismiss it with ✕. A finished one stays for an hour " +
-    "as a receipt, or until dismissed.",
-  exclusions: "Time spans that have bad data: a holiday with the heating off, a sensor " +
-    "moved for an afternoon. They apply to every data set, or only to data sets that use " +
-    "the sensors you tick.\n\nA new data set initializes with every exclusion that " +
+  jobs: "Building a data set and training a model is a job. Jobs run in the " +
+    "background, one at a time and at low priority; they keep running when you leave this tab.",
+  exclusions: "Time spans that have bad data you'll probably want to exclude for all future data sets." + 
+    "A new data set initializes with every exclusion that " +
     "overlaps its time range and concerns its sensors, and keeps its own copy. Exclusions " +
     "added or changed later are flagged on the data sets they would affect.",
   datasets: "A data set is a frozen selection of sensor history: which sensors, which " +
