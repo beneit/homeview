@@ -107,6 +107,20 @@ class StoreError(Exception):
         super().__init__("; ".join(f"{k}: {v}" if k else v for k, v in errors.items()))
 
 
+def _refuse(result, unfinished, lineage_base=None):
+    """Raise for the errors a save cannot go ahead with (see create_dataset)."""
+    errors = result["errors"]
+    if not errors:
+        return
+    if not unfinished:
+        raise StoreError(errors)
+    blocking = {k: v for k, v in errors.items() if k == "name"}
+    if lineage_base is not None:
+        blocking.update(schema.lineage_errors(result["resolved"], lineage_base))
+    if blocking:
+        raise StoreError(blocking)
+
+
 # ---------------------------------------------------------------------- #
 #  The store                                                             #
 # ---------------------------------------------------------------------- #
@@ -407,19 +421,26 @@ class ModelStore:
         """The starting draft for "edit as new version", "template", "refresh"."""
         return schema.derive(self.dataset(base_id), as_, now=now, keep=keep, tz=self.tz)
 
-    def create_dataset(self, draft, touched=None, as_=None, base_id=None, now=None):
+    def create_dataset(self, draft, touched=None, as_=None, base_id=None, now=None,
+                       unfinished=False):
         """
         Save a new data set: a new lineage (``as_`` None or ``"template"``) or
         a new version of ``base_id`` (``"version"``, ``"refresh"``).
 
         The draft is resolved once more, so what is saved is exactly what the
         form showed. Returns the saved config; raises StoreError.
+
+        ``unfinished``: save it as a draft even with errors (it cannot be
+        built until they are fixed, like a broken hand edit). Two things are
+        still refused, because they are fixed at the first save: a missing
+        name (the id is made from it) and, for a version, targets or horizons
+        that differ from the lineage's.
         """
         with self._lock:
             result = self.resolve(draft, touched, base_id if as_ in ("version", "refresh") else None,
                                   as_, now=now)
-            if result["errors"]:
-                raise StoreError(result["errors"])
+            _refuse(result, unfinished,
+                    self.dataset(base_id) if as_ in ("version", "refresh") else None)
             cfg = result["resolved"]
             created = schema.format_time(now if now is not None else schema.now_utc(), self.tz)
             if as_ in ("version", "refresh"):
@@ -447,8 +468,9 @@ class ModelStore:
             write_json(self.dataset_path(cfg["id"]), cfg)
             return cfg
 
-    def update_draft(self, ds_id, draft, touched=None, now=None):
-        """Replace a draft's content (never a built data set's)."""
+    def update_draft(self, ds_id, draft, touched=None, now=None, unfinished=False):
+        """Replace a draft's content (never a built data set's); ``unfinished``
+        as in :meth:`create_dataset`."""
         with self._lock:
             old = self.dataset(ds_id)
             if self.is_frozen(ds_id):
@@ -456,8 +478,7 @@ class ModelStore:
             globals_, _ = self.exclusions()
             result = schema.resolve(draft, touched, old, None, catalog=self.catalog,
                                     global_exclusions=globals_, now=now, tz=self.tz)
-            if result["errors"]:
-                raise StoreError(result["errors"])
+            _refuse(result, unfinished)
             header = {k: old.get(k) for k in schema.BOOKKEEPING_FIELDS}
             cfg = schema._ordered(dict(result["resolved"], **header), schema._DATASET_ORDER)
             write_json(self.dataset_path(ds_id), cfg)

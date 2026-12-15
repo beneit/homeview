@@ -290,7 +290,11 @@ export function select(options, value, onChange, opts = {}) {
  * @param {Array<{label: string, value: *, group?: string}>} options
  * @param {*} value
  * @param {(value: *) => void} onChange
- * @param {{placeholder?: string}} [opts]
+ * @param {{placeholder?: string, filter?: Function, anchor?: Function}} [opts]
+ *   filter(option): only options it accepts are listed (the chosen value
+ *   keeps its label either way); anchor(): with nothing chosen yet, the
+ *   value whose place the list opens at (scrolled to the top, highlighted),
+ *   e.g. the one picked in the row above
  */
 export function searchSelect(options, value, onChange, opts = {}) {
   let current = value;
@@ -313,7 +317,8 @@ export function searchSelect(options, value, onChange, opts = {}) {
 
   function render(filter) {
     const words = filter.toLowerCase().split(/\s+/).filter(Boolean);
-    shown = options.filter((option) => words.every((w) => option.label.toLowerCase().includes(w)));
+    shown = options.filter((option) => (!opts.filter || opts.filter(option))
+      && words.every((w) => option.label.toLowerCase().includes(w)));
     highlighted = Math.max(0, shown.findIndex((option) => same(option.value, current)));
     replace(list, shown.length ? shown.map((option, index) =>
       h("div", {
@@ -324,6 +329,14 @@ export function searchSelect(options, value, onChange, opts = {}) {
   function open() {
     render(input.value === labelOf(current) ? "" : input.value);
     list.hidden = false;
+    // Nothing chosen yet: open where the anchor is, not at the top.
+    const anchor = current === null || current === undefined ? opts.anchor && opts.anchor() : null;
+    if (anchor === null || anchor === undefined) return;
+    const index = shown.findIndex((option) => same(option.value, anchor));
+    if (index < 0) return;
+    highlighted = index;
+    [...list.children].forEach((child, i) => child.classList.toggle("active", i === index));
+    list.scrollTop = list.children[index].offsetTop;
   }
   function close() {
     list.hidden = true;

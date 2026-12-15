@@ -149,8 +149,19 @@ def exclusion_row(store, ex):
                             "data sets using " + ", ".join(node_name(store, n) for n in nodes)))
 
 
+def by_start(items):
+    """Exclusions in the order of their start (unparsable ones last, as written)."""
+    def key(ex):
+        try:
+            return (0, schema.parse_time(ex.get("start")).value)
+        except (ValueError, TypeError):
+            return (1, 0)
+    return sorted(items, key=key)
+
+
 def exclusions_doc(store):
     items, errors = store.exclusions()
+    items = by_start(items)
     doc = {
         "exclusions": [exclusion_row(store, ex) for ex in items],
         "errors": [f"{k}: {v}" if k else v for k, v in errors.items()],
@@ -539,7 +550,8 @@ def dataset_detail(store, ds_id, jobs=None):
         "exclusions": [dict(ex, span=span_text(ex.get("start"), ex.get("end"), store.tz),
                             applies_to=", ".join(node_name(store, n) for n in ex.get("nodes") or [])
                             or "all channels")
-                       for ex in cfg.get("exclusions") or () if isinstance(ex, dict)],
+                       for ex in by_start([e for e in cfg.get("exclusions") or ()
+                                           if isinstance(e, dict)])],
         "build": {"facts": build_facts, "warnings": warnings} if info else None,
         "strip": coverage_strip(store, cfg, info),
         "models": _model_rows(store, models),
@@ -554,18 +566,32 @@ def dataset_detail(store, ds_id, jobs=None):
 # ---------------------------------------------------------------------- #
 #  The data set form                                                     #
 # ---------------------------------------------------------------------- #
+def unit_group_label(raw_unit):
+    """What the dashboard's "Group by" calls a unit: "Temperature (°C)"."""
+    from app.automation.schema import display_unit, quantity_label
+    shown, quantity = display_unit(raw_unit), quantity_label(raw_unit)
+    if not shown:
+        return {"bool": "Yes/no"}.get(raw_unit, quantity or "no unit")
+    return f"{quantity} ({shown})" if quantity and quantity != shown else shown
+
+
 def form_options(store):
     """What the form's pickers offer."""
-    channels = []
+    channels, groups = [], {}
     for node, fields in store.catalog.items():
         for field, f in fields.items():
             unit = _unit(store, node, field)
-            channels.append({"node": node, "field": field,
+            raw = f.get("unit") or ""
+            groups.setdefault(raw, unit_group_label(raw))
+            channels.append({"node": node, "field": field, "group": raw,
                              "label": channel_label(store, node, field)
                              + (f" ({unit})" if unit else "")})
     channels.sort(key=lambda c: c["label"].lower())
     return {
         "channels": channels,
+        # Every unit once, as filters for the channel picker.
+        "groups": [{"value": k, "label": v}
+                   for k, v in sorted(groups.items(), key=lambda kv: kv[1].lower())],
         "nodes": node_choices(store),
         "roles": [{"value": k, "label": v} for k, v in ROLE_LABELS.items()],
         "fills": [{"value": k, "label": v} for k, v in FILL_LABELS.items()],
@@ -642,21 +668,25 @@ def save_dataset(store, body, now=None):
 
     The draft is what the form showed (resolved), so it is resolved again
     with every value counting as chosen (``touched`` None): what is saved is
-    exactly what was shown. Returns the saved config; raises StoreError.
+    exactly what was shown. A draft may be saved unfinished (with errors);
+    one that is to be built right away may not. Returns the saved config;
+    raises StoreError.
     """
     mode, base_id = _form_args(body)
     if mode == "draft":
         raise StoreError({"": "a draft is changed with PUT api/models/datasets/<id>"})
     draft = localize_draft(body.get("draft") or {}, store.tz)
+    unfinished = not body.get("build")
     if mode in ("version", "refresh"):
-        return store.create_dataset(draft, None, mode, base_id, now=now)
-    return store.create_dataset(draft, None, "template" if mode == "template" else None, now=now)
+        return store.create_dataset(draft, None, mode, base_id, now=now, unfinished=unfinished)
+    return store.create_dataset(draft, None, "template" if mode == "template" else None,
+                                now=now, unfinished=unfinished)
 
 
 def update_draft(store, ds_id, body, now=None):
     """``PUT api/models/datasets/<id>``: replace a draft's content."""
     draft = localize_draft(body.get("draft") or {}, store.tz)
-    return store.update_draft(ds_id, draft, None, now=now)
+    return store.update_draft(ds_id, draft, None, now=now, unfinished=not body.get("build"))
 
 
 def save_edits_as_version(store, ds_id, now=None):

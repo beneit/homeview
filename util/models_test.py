@@ -1256,6 +1256,41 @@ def test_api_routes():
         r = client.post(f"/api/models/jobs/{failed[0]['id']}/restart")
         check("restart", r.status_code == 200 and r.get_json()["job"]["state"] == "queued")
 
+        # -- unfinished drafts, order, unit groups -------------------------- #
+        half = {"name": "Half done", "horizons": ["15min"],
+                "channels": [{"node": "ble_in", "field": "Temperature", "role": "input"}]}
+        r = client.post("/api/models/datasets", json={"as": "new", "draft": half, "build": True})
+        check("save and build refuses an invalid data set", r.status_code == 400
+              and "channels" in r.get_json()["errors"], r.get_json())
+        r = client.post("/api/models/datasets", json={"as": "new", "draft": half})
+        body = r.get_json()
+        half_id = (body.get("dataset") or {}).get("id")
+        check("save as draft keeps an unfinished data set, and says so",
+              r.status_code == 200 and "problem" in body["message"], body)
+        d = client.get(f"/api/models/datasets/{half_id}").get_json()
+        check("... shown with its errors, not buildable, editable",
+              d["errors"] and not d["actions"]["build"]["ok"] and d["actions"]["edit_draft"]["ok"])
+        fixed = dict(d["config"], channels=[dict(d["config"]["channels"][0], role="both")],
+                     start="2026-10-01T02:00", end="2026-10-08T02:00")
+        r = client.put(f"/api/models/datasets/{half_id}", json={"draft": fixed})
+        check("... and once fixed it is valid", r.status_code == 200
+              and not store.load_dataset(half_id)[1], r.get_json())
+        r = client.post("/api/models/datasets", json={"as": "new", "draft": dict(half, name="")})
+        check("a draft without a name is not saved (its id comes from the name)",
+              r.status_code == 400 and "name" in r.get_json()["errors"])
+        r = client.post("/api/models/datasets", json={"as": "version", "from": ds_id,
+                                                      "draft": dict(changed, horizons=["2h"])})
+        check("an unfinished version still keeps its lineage's horizons",
+              r.status_code == 400 and "horizons" in r.get_json()["errors"])
+        starts = [e["start"] for e in client.get("/api/models/exclusions").get_json()["exclusions"]]
+        check("exclusions listed by start", starts == sorted(starts) and len(starts) >= 3, starts)
+        opts = client.post("/api/models/datasets/resolve", json={"as": "new", "options": True}
+                           ).get_json()["options"]
+        labels = {g["value"]: g["label"] for g in opts["groups"]}
+        check("unit groups for the picker, labelled as the dashboard does",
+              labels.get("C") == "Temperature (°C)" and labels.get("bool") == "Yes/no"
+              and all("group" in c for c in opts["channels"]), labels)
+
         runtime.running = False
         _finish_jobs(queue)
         r = client.post(f"/api/models/datasets/{v2['id']}/build")

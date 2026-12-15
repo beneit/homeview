@@ -180,7 +180,10 @@ def _after_save(store, cfg, body, created):
             out["job"] = _submit("build", cfg["id"])
             out["message"] = f"Saved {cfg['id']}; the build is queued."
     else:
-        out["message"] = f"Saved {cfg['id']} as a draft." if created else f"Saved {cfg['id']}."
+        _, problems = store.load_dataset(cfg["id"])
+        out["message"] = (f"Saved {cfg['id']} as a draft." if created else f"Saved {cfg['id']}.") + (
+            f" It has {len(problems)} problem{'' if len(problems) == 1 else 's'} to fix before "
+            f"it can be built." if problems else "")
     return ok(**out)
 
 

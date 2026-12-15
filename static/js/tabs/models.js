@@ -116,9 +116,8 @@ export async function mount(container) {
     ui.title("📈 Models"),
     jobBox,
     ui.sectionHead("Exclusions", addExclusion),
-    ui.note("Time spans that are bad data: a holiday with the heating off, a sensor moved for an " +
-      "afternoon. A new data set starts with every exclusion that overlaps its time range and " +
-      "concerns its sensors; it keeps its own copy."),
+    ui.note("Time spans that have bad data. New data set initializes with every exclusion that overlaps its time range and " +
+      "concerns its sensors."),
     exProblems, exSlot, exList, exFeedback,
     ui.sectionHead("Data sets", newDataset),
     ui.note("A data set is a frozen selection of sensor history, cut into gap-free segments. " +

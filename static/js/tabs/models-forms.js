@@ -2,7 +2,8 @@
  * The Models tab's forms (designs/model-design.md, "Form helpers"):
  *
  *   openDatasetForm     new data set, from template, edit as new version,
- *                       refresh to now, edit a draft
+ *                       refresh to now, edit a draft (a draft may be saved
+ *                       unfinished; it is built once it has no errors)
  *   openExclusionForm   add or edit a global exclusion
  *   openBehaviourForm   a data set's name and live half-life (no version)
  *   openPortDialog      after a new version: what happens to the models of
@@ -139,6 +140,28 @@ function labelled(label, ...content) {
   return h("div", { class: "row" }, h("span", { class: "lbl" }, label), ...content);
 }
 
+/** The explanation under a field. */
+function help(text) {
+  return h("div", { class: "field-help" }, text);
+}
+
+const HELP = {
+  frequency: "The time grid every channel is resampled to: readings are averaged (or, for step " +
+    "channels, the last value is held) into bins of this length, and gaps are judged on it. All " +
+    "lags, horizons and the stride are counted in these steps, so each must be a multiple of it. " +
+    "A finer grid keeps more detail and makes the data set bigger; it rarely needs to be finer " +
+    "than your shortest horizon divided by 15.",
+  lags: "How far back the inputs look. For every input channel, a model can see its value at " +
+    "each lag before the moment it predicts from: 0 is the value now, 1h the value an hour " +
+    "earlier. Several lags let a model see trends (rising, falling, how fast). Each model can " +
+    "use a subset of what is offered here.",
+  stride: "How often a training example is cut from the grid. Each example is one moment t: the " +
+    "inputs at t (and their lags) and the targets at t + each horizon. At 5min, one example per " +
+    "5 minutes. Neighbouring examples are almost the same, so a stride above the frequency " +
+    "costs little accuracy and saves memory and training time. The test set's cap counts " +
+    "examples, so the stride also decides how much time the test set spans.",
+};
+
 /* ------------------------------------------------------------------ *
  *  The data set form                                                  *
  * ------------------------------------------------------------------ */
@@ -241,7 +264,9 @@ export async function openDatasetForm(slot, { mode, from = null, keep = "start" 
     refreshBindings();
     board.show(result.errors, result.hints);
     const count = Object.keys(result.errors || {}).length;
-    ui.setText(summary, count ? `${count} problem${count === 1 ? "" : "s"} to fix before saving` : "");
+    ui.setText(summary, count
+      ? `${count} problem${count === 1 ? "" : "s"}: it can be saved as a draft, and built once fixed`
+      : "");
   }
 
   /* ---- bound inputs --------------------------------------------------- */
@@ -293,8 +318,41 @@ export async function openDatasetForm(slot, { mode, from = null, keep = "start" 
   }
 
   /* ---- channels --------------------------------------------------------- */
-  const channelOptions = options.channels.map((c) => ({ label: c.label, value: { node: c.node, field: c.field } }));
+  const channelOptions = options.channels.map((c) => ({
+    label: c.label, value: { node: c.node, field: c.field }, group: c.group,
+  }));
   const channelsBody = h("div", { class: "channel-rows" });
+
+  // Filters for the sensor picker, one per unit (as the dashboard's
+  // "Group by"): untick all but Power to find the power channels.
+  const shownGroups = new Set(options.groups.map((g) => g.value));
+  const groupBoxes = options.groups.map((g) => {
+    const el = h("input", {
+      type: "checkbox", checked: true,
+      onchange: () => { if (el.checked) shownGroups.add(g.value); else shownGroups.delete(g.value); },
+    });
+    return { value: g.value, el, label: h("label", { class: "check" }, el, ` ${g.label}`) };
+  });
+  const setAllGroups = (on) => groupBoxes.forEach((g) => {
+    g.el.checked = on;
+    if (on) shownGroups.add(g.value); else shownGroups.delete(g.value);
+  });
+  const groupRow = labelled("show",
+    h("div", { class: "days" }, groupBoxes.map((g) => g.label),
+      h("button", { class: "btn chip", onclick: () => setAllGroups(true) }, "all"),
+      h("button", { class: "btn chip", onclick: () => setAllGroups(false) }, "none")));
+  const pickerFilter = (option) => shownGroups.has(option.group);
+
+  // The sensor picked last: a new row's list opens there.
+  let lastPicked = null;
+  const anchorFor = (i) => () => {
+    if (lastPicked) return lastPicked;
+    for (let j = i - 1; j >= 0; j -= 1) {
+      const c = draft.channels[j];
+      if (c && c.node && c.field) return { node: c.node, field: c.field };
+    }
+    return null;
+  };
 
   function untouchChannel(i) {
     for (const path of [...touched]) if (path.startsWith(`channels.${i}.`)) touched.delete(path);
@@ -324,10 +382,11 @@ export async function openDatasetForm(slot, { mode, from = null, keep = "start" 
       delete c.fill;
       delete c.scale;
       delete c.max_gap;
+      lastPicked = { node: value.node, field: value.field };
       untouchChannel(i);
       touch(`${p}.node`);
       renderExclusionsIfChanged();
-    }, { placeholder: "sensor · field" });
+    }, { placeholder: "sensor · field", filter: pickerFilter, anchor: anchorFor(i) });
     if (isLocked) {
       picker.querySelector("input").disabled = true;
       picker.title = "a target of this lineage";
@@ -482,7 +541,7 @@ export async function openDatasetForm(slot, { mode, from = null, keep = "start" 
   bindings.push({ path: "inputs.calendar", el: calendarBox, show: showCalendar });
 
   /* ---- the form ---------------------------------------------------------- */
-  const summary = h("span", { class: "meta warn" });
+  const summary = h("span", { class: "meta warn save-summary" });
   const isDraft = mode === "draft";
   const saveRoute = isDraft ? "modelDatasetUpdate" : "modelDatasetCreate";
   const saveButton = h("button", { class: "btn primary" }, isDraft ? "Save draft" : "Save as draft");
@@ -496,6 +555,7 @@ export async function openDatasetForm(slot, { mode, from = null, keep = "start" 
   async function save(button, build) {
     await ui.busy(button, async () => {
       await flush();
+      ui.setText(summary, "");
       try {
         const result = isDraft
           ? await api.post("modelDatasetUpdate", { draft, build }, { id: from })
@@ -503,7 +563,13 @@ export async function openDatasetForm(slot, { mode, from = null, keep = "start" 
         close();
         onDone({ message: result.message, id: result.dataset.id });
       } catch (e) {
-        board.show(refusal(e), {});
+        const errors = refusal(e);
+        board.show(errors, {});
+        const count = Object.keys(errors).length;
+        ui.setText(summary, build
+          ? `Not saved: ${count} problem${count === 1 ? "" : "s"} to fix before it can be built ` +
+            "(marked above). “Save as draft” keeps it unfinished."
+          : `Not saved: ${count === 1 ? "this needs" : "these need"} fixing first (marked above).`);
       }
     });
   }
@@ -538,16 +604,18 @@ export async function openDatasetForm(slot, { mode, from = null, keep = "start" 
       placeholder: "how far ahead to predict, e.g. 15min, 1h, 8h, 24h",
     })),
     board.slot("horizons"),
-    labelled("frequency", input("frequency", { cls: "short" }),
-      h("span", { class: "unit" }, "the grid: every horizon and lag is a multiple of it")),
+    labelled("frequency", input("frequency", { cls: "short" })),
+    help(HELP.frequency),
     board.slot("frequency"),
     h("div", { class: "part" }, "Channels"),
+    groupRow,
     board.slot("channels"),
     channelsBody,
     h("div", { class: "row" }, addChannel),
     h("div", { class: "part" }, "Inputs the data set offers"),
     labelled("lags", input("inputs.lags", { read: listText, write: listValue, cls: "wide",
       placeholder: "how far back each input is read, e.g. 0, 15min, 1h" })),
+    help(HELP.lags),
     board.slot("inputs.lags"),
     labelled("calendar", calendarBox),
     board.slot("inputs.calendar"),
@@ -564,8 +632,8 @@ export async function openDatasetForm(slot, { mode, from = null, keep = "start" 
     board.slot("exclusions"),
     exclusionsBox,
     h("div", { class: "part" }, "Sampling and live metrics"),
-    labelled("stride", input("sample_stride", { cls: "short" }),
-      h("span", { class: "unit" }, "how often a training sample is taken from the grid")),
+    labelled("stride", input("sample_stride", { cls: "short" })),
+    help(HELP.stride),
     board.slot("sample_stride"),
     labelled("half-life", input("live_half_life", { cls: "short" }),
       h("span", { class: "unit" }, "how fast the live metric forgets (editable later)")),
