@@ -986,6 +986,9 @@ def test_jobs():
         queue.wait(timeout=120)
         check("train job done", queue.get(tj["id"])["state"] == "done"
               and store.model_state("p")["state"] == "trained", queue.get(tj["id"]))
+        # A job that must fail. Its child logs the traceback; keep that
+        # out of the test output (the error is checked in the job file).
+        os.environ["LOG_LEVEL"] = "CRITICAL"
         bad = queue.submit("train", model="nope")
         queue.wait(timeout=60)
         failed = queue.get(bad["id"])
@@ -994,6 +997,7 @@ def test_jobs():
         r = queue.restart(bad["id"])
         check("restart queues it again", r["state"] == "queued" and r["id"] != bad["id"])
         queue.wait(timeout=60)
+        os.environ.pop("LOG_LEVEL", None)
         fake = dict(queue.get(job["id"]), id="job-x", state="running")
         write_json(queue.path("job-x"), fake)
         queue.recover()

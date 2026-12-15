@@ -172,7 +172,9 @@ def process(cfg, labels, raw, gap_override=None):
 
     Args:
         gap_override (int | None): use this ``max_gap`` (seconds) for every
-            channel (the ``--report`` sweep).
+            linear channel (the ``--report`` sweep). Step channels keep their
+            own: a contact sensor with a 50-minute heartbeat would otherwise
+            make every value below an hour meaningless.
 
     Returns:
         dict: ``grid`` (DataFrame of all columns on the whole grid, NaN where
@@ -188,7 +190,8 @@ def process(cfg, labels, raw, gap_override=None):
         key = schema.channel_key(ch)
         values = raw[key].copy()
         values[per_channel[key]] = np.nan
-        gap = gap_override if gap_override is not None else parse_duration(ch["max_gap"])
+        gap = (gap_override if gap_override is not None and ch["fill"] == "linear"
+               else parse_duration(ch["max_gap"]))
         result = process_channel(values, seconds, ch["fill"], gap)
         columns[key] = result["target"]
         if ch["fill"] == "linear":
@@ -547,7 +550,7 @@ def report(cfg, source, gaps=DEFAULT_REPORT_GAPS, out=sys.stdout, tz=schema.DEFA
           f"longest gap {human_duration(gap['seconds']) if gap else '-':>8}"
           + (f" from {format_time(gap['start'], tz)}" if gap else ""))
 
-    p("\nAll channels at one max_gap:")
+    p("\nLinear channels at one max_gap (step channels keep their own):")
     p(f"  {'max_gap':>8} {'segments':>9} {'dropped':>8} {'coverage':>9} "
       f"{'samples':>8} {'longest':>9} {'median':>9}")
     for label, override in [("config", None)] + [(g, parse_duration(g)) for g in gaps]:
