@@ -1,6 +1,6 @@
 """
 Offline checks for the Models backend (app/models/, designs/model-design.md,
-build steps 1-5).
+build steps 1-5) and its API routes (app/api/models.py, build step 6).
 
 Run from the repository root::
 
@@ -1025,6 +1025,252 @@ def test_jobs():
 
 
 # ---------------------------------------------------------------------- #
+#  Step 6: the API routes (exclusions, data sets, form, jobs)            #
+# ---------------------------------------------------------------------- #
+class _FakeRuntime:
+    """The parts of ModelRuntime the routes use."""
+
+    def __init__(self, running=True):
+        self.running = running
+        self.woken = 0
+
+    def wake(self):
+        self.woken += 1
+
+
+class _ConfigDir:
+    """Stands in for the automation store: write_config checks its folder."""
+
+    def __init__(self, root):
+        self.path = os.path.join(root, "automations.json")
+
+
+def _api_client(root, store, queue, runtime):
+    from flask import Flask
+    from app import api
+    svc = api.Services(dashboard_config={"timezone": "Europe/Berlin"}, device_config=DEVICES,
+                       automation_store=_ConfigDir(root), root=root, assets_dir=root,
+                       model_store=store, model_jobs=queue, model_runtime=runtime)
+    app = Flask(__name__)
+    api.register(app, svc)
+    return app.test_client()
+
+
+def _finish_jobs(queue, state="done"):
+    """Mark every queued job as finished, as if the runtime had run it."""
+    for job in queue.list():
+        if job.get("state") in ("queued", "running"):
+            job.update(state=state, finished=schema.format_time(schema.now_utc()),
+                       error="boom" if state == "failed" else None)
+            write_json(queue.path(job["id"]), job)
+
+
+def test_api_routes():
+    section("API routes (exclusions, data sets, the form, jobs)")
+    try:
+        import flask  # noqa: F401
+    except ImportError:
+        check("flask installed (API checks skipped)", True)
+        return
+    root = tmp_root()
+    try:
+        store = ModelStore(root, DEVICES)
+        queue = JobQueue(store, context={"root": ROOT})
+        runtime = _FakeRuntime()
+        client = _api_client(root, store, queue, runtime)
+        obs = synthetic(days=10)
+
+        # -- exclusions --------------------------------------------------- #
+        r = client.get("/api/models/exclusions")
+        body = r.get_json()
+        check("exclusions: empty list, node choices with names",
+              r.status_code == 200 and body["exclusions"] == []
+              and {"value": "ble_in", "label": "Inside"} in body["nodes"], body)
+        r = client.post("/api/models/exclusions", json={
+            "start": "2026-10-03T08:00", "end": "2026-10-03T12:00", "nodes": ["ble_out"],
+            "note": "sensor moved"})
+        ex = r.get_json().get("exclusion") or {}
+        check("add: a time without offset is local time",
+              r.status_code == 200 and ex.get("start") == "2026-10-03T08:00:00+02:00"
+              and ex.get("applies_to") == "data sets using Outside", r.get_json())
+        r = client.post("/api/models/exclusions", json={
+            "start": "2026-10-03T12:00", "end": "2026-10-03T08:00", "nodes": ["nope"]})
+        errors = r.get_json().get("errors") or {}
+        check("add: errors per field", r.status_code == 400 and "end" in errors
+              and "nodes.0" in errors, r.get_json())
+        r = client.put(f"/api/models/exclusions/{ex['id']}", json=dict(ex, note="moved, really"))
+        check("edit", r.status_code == 200 and r.get_json()["exclusion"]["note"] == "moved, really")
+        everywhere = client.post("/api/models/exclusions", json={
+            "start": "2026-10-05T00:00", "end": "2026-10-05T06:00", "note": "power cut"}
+        ).get_json()["exclusion"]
+
+        # -- the form ------------------------------------------------------ #
+        r = client.post("/api/models/datasets/resolve", json={"as": "new", "options": True})
+        body = r.get_json()
+        check("resolve opens a new form with defaults and the picker options",
+              r.status_code == 200 and body["resolved"]["frequency"] == "1min"
+              and any(c["node"] == "door" and c["field"] == "contact"
+                      for c in body["options"]["channels"]), body)
+        draft = base_draft()
+        draft.pop("exclusions")
+        draft.update(start="2026-10-01T02:00", end="2026-10-11T02:00")
+        draft["channels"][2]["max_gap"] = "2h"
+        r = client.post("/api/models/datasets/resolve", json={
+            "as": "new", "draft": draft, "touched": ["channels.2.max_gap"]})
+        body = r.get_json()
+        res = body["resolved"]
+        check("resolve: target max_gap from the horizons, a touched one kept",
+              res["channels"][0]["max_gap"] == "22.5min" and res["channels"][2]["max_gap"] == "2h",
+              res["channels"])
+        check("resolve: fill and scale from the device",
+              res["channels"][3]["fill"] == "step" and res["channels"][3]["scale"] is False)
+        check("resolve: untouched exclusions follow the global ones",
+              sorted(e["source"] for e in res["exclusions"]) == sorted([ex["id"], everywhere["id"]]),
+              res["exclusions"])
+        r = client.post("/api/models/datasets/resolve", json={
+            "as": "new", "draft": dict(res, exclusions=[]), "touched": ["exclusions"]})
+        body = r.get_json()
+        check("... once touched they are the user's, the rest offered",
+              body["resolved"]["exclusions"] == [] and len(body["prefill"]["exclusions"]) == 2,
+              body["prefill"])
+        bad = dict(res, horizons=["15min", "90s"])
+        r = client.post("/api/models/datasets/resolve", json={"as": "new", "draft": bad,
+                                                               "touched": None})
+        check("resolve: errors by path", "horizons.0" in r.get_json()["errors"]
+              or "horizons.1" in r.get_json()["errors"], r.get_json()["errors"])
+        r = client.post("/api/models/datasets/resolve", json={"as": "version"})
+        check("resolve: a version form needs its base", r.status_code == 400)
+
+        # -- saving and the list ------------------------------------------- #
+        r = client.post("/api/models/datasets", json={"as": "new", "draft": res, "build": True})
+        body = r.get_json()
+        ds_id = body["dataset"]["id"]
+        check("save: the resolved draft is written as shown, a build queued",
+              r.status_code == 200 and body["dataset"]["channels"] == res["channels"]
+              and body["job"]["kind"] == "build" and runtime.woken == 1, body)
+        r = client.get("/api/models/datasets")
+        body = r.get_json()
+        check("list: grouped by lineage, state queued",
+              body["lineages"][0]["lineage"] == "inside_climate"
+              and body["lineages"][0]["versions"][0]["state"] == "queued", body)
+        version_a = body["version"]
+        r = client.post(f"/api/models/datasets/{ds_id}/build")
+        check("a second build while one is queued is refused", r.status_code == 409)
+        _finish_jobs(queue)
+        build(store, ds_id, FileSource(obs), now="2026-12-01T00:00:00Z")
+        r = client.get("/api/models/datasets")
+        check("list: built, and its version hash changed",
+              r.get_json()["lineages"][0]["versions"][0]["state"] == "built"
+              and r.get_json()["version"] != version_a)
+
+        r = client.get(f"/api/models/datasets/{ds_id}")
+        d = r.get_json()
+        strip = d["strip"] or {}
+        check("detail: coverage strip as fractions, with the exclusions",
+              strip.get("built") and strip["segments"]
+              and all(0 <= s["from"] <= s["to"] <= 1 for s in strip["segments"])
+              and len(strip["exclusions"]) == 2, strip)
+        check("detail: build facts, channel coverage, actions",
+              d["build"] and any(k == "Samples" for k, _ in d["build"]["facts"])
+              and d["channels"][0]["coverage"] and d["actions"]["rebuild"]["ok"]
+              and not d["actions"]["build"]["ok"] and d["actions"]["version"]["ok"], d["actions"])
+        r = client.get("/api/models/datasets/nope-v1")
+        check("detail of an unknown data set: 404", r.status_code == 404)
+
+        # -- versions ------------------------------------------------------ #
+        r = client.post("/api/models/datasets/resolve", json={"as": "version", "from": ds_id})
+        body = r.get_json()
+        check("version form: targets and horizons locked, 'nothing differs' hint",
+              "horizons" in body["locked"] and "" in body["hints"], body["hints"])
+        changed = dict(body["resolved"], sample_stride="10min")
+        r = client.post("/api/models/datasets", json={"as": "version", "from": ds_id,
+                                                      "draft": changed})
+        v2 = r.get_json().get("dataset") or {}
+        check("save as version: <lineage>-v2 with its parent",
+              v2.get("id") == "inside_climate-v2" and v2.get("parent") == ds_id, r.get_json())
+        locked = dict(changed, horizons=["15min", "1h"])
+        r = client.post("/api/models/datasets", json={"as": "version", "from": ds_id,
+                                                      "draft": locked})
+        check("a version cannot change the horizons", r.status_code == 400
+              and "horizons" in r.get_json()["errors"])
+        r = client.put(f"/api/models/datasets/{v2['id']}",
+                       json={"draft": dict(changed, sample_stride="15min")})
+        check("a draft is edited in place", r.status_code == 200
+              and store.dataset(v2["id"])["sample_stride"] == "15min", r.get_json())
+        r = client.put(f"/api/models/datasets/{ds_id}", json={"draft": changed})
+        check("a built data set is not", r.status_code == 400)
+        r = client.get(f"/api/models/datasets/{v2['id']}")
+        check("detail of v2 names its parent", (r.get_json()["parent"] or {}).get("id") == ds_id)
+
+        # -- behaviour fields, hand edits ---------------------------------- #
+        r = client.patch(f"/api/models/datasets/{ds_id}", json={"live_half_life": "72h"})
+        check("PATCH a behaviour field", r.status_code == 200
+              and store.dataset(ds_id)["live_half_life"] == "3d", r.get_json())
+        r = client.patch(f"/api/models/datasets/{ds_id}", json={"frequency": "5min"})
+        check("PATCH a data field is refused", r.status_code == 400)
+        raw = store.dataset(ds_id)
+        raw["inputs"]["lags"] = ["0", "1h"]
+        write_json(store.dataset_path(ds_id), raw)
+        d = client.get(f"/api/models/datasets/{ds_id}").get_json()
+        check("a hand edit shows 'edited after build' and blocks rebuild",
+              d["edited_after_build"] and not d["actions"]["rebuild"]["ok"]
+              and d["actions"]["revert"]["ok"])
+        r = client.post(f"/api/models/datasets/{ds_id}/edits-as-version")
+        v3 = r.get_json().get("dataset") or {}
+        check("edits as a new version: v3 holds them, v1 is back as built",
+              v3.get("version") == 3 and v3["inputs"]["lags"] == ["0", "1h"]
+              and not store.edited_after_build(ds_id), r.get_json())
+
+        # -- flags ---------------------------------------------------------- #
+        client.post("/api/models/exclusions", json={
+            "start": "2026-10-08T00:00", "end": "2026-10-08T03:00", "note": "late addition"})
+        flags = client.get("/api/models/datasets").get_json()["lineages"][0]["versions"]
+        v1 = next(v for v in flags if v["id"] == ds_id)
+        check("a later global exclusion is flagged as not applied",
+              any("not applied" in f for f in v1["flags"]), v1["flags"])
+
+        # -- deleting -------------------------------------------------------- #
+        store.save_model({"name": "P", "dataset": ds_id, "model": "persistence"})
+        r = client.delete(f"/api/models/datasets/{ds_id}")
+        check("a data set with a model is not deleted", r.status_code == 400
+              and os.path.exists(store.dataset_path(ds_id)))
+        d = client.get(f"/api/models/datasets/{ds_id}").get_json()
+        check("... and says why", not d["actions"]["delete"]["ok"]
+              and "1 model" in d["actions"]["delete"]["reason"])
+        r = client.delete(f"/api/models/datasets/{ds_id}/data")
+        check("delete data", r.status_code == 200 and store.dataset_state(ds_id) == "data_deleted")
+        r = client.delete(f"/api/models/datasets/{v3['id']}")
+        check("delete an empty data set", r.status_code == 200
+              and not os.path.exists(store.dataset_path(v3["id"])))
+
+        # -- jobs ------------------------------------------------------------ #
+        client.post(f"/api/models/datasets/{v2['id']}/build")
+        _finish_jobs(queue, "failed")
+        body = client.get("/api/models/jobs").get_json()
+        failed = [j for j in body["jobs"] if j["state"] == "failed"]
+        check("jobs: finished ones of the last day, failed ones restartable, no paths",
+              failed and failed[0]["restartable"] and "context" not in failed[0]
+              and failed[0]["dataset"] == v2["id"] and len(body["jobs"]) == 2, body)
+        check("a failed first build shows as such",
+              store.dataset_state(v2["id"]) == "failed")
+        r = client.post(f"/api/models/jobs/{failed[0]['id']}/restart")
+        check("restart", r.status_code == 200 and r.get_json()["job"]["state"] == "queued")
+
+        runtime.running = False
+        _finish_jobs(queue)
+        r = client.post(f"/api/models/datasets/{v2['id']}/build")
+        check("without a runtime: build answers 503 models_runtime",
+              r.status_code == 503 and r.get_json()["feature"] == "models_runtime")
+        r = client.get("/api/capabilities")
+        check("capabilities say so", r.get_json()["features"]["models_runtime"] is False)
+        r = client.delete(f"/api/models/exclusions/{everywhere['id']}")
+        check("delete an exclusion", r.status_code == 200
+              and all(e["id"] != everywhere["id"] for e in store.exclusions()[0]))
+    finally:
+        shutil.rmtree(root, ignore_errors=True)
+
+
+# ---------------------------------------------------------------------- #
 #  Optional: against real InfluxDB                                       #
 # ---------------------------------------------------------------------- #
 def test_influx_live():
@@ -1066,7 +1312,8 @@ def main():
           + ", pyarrow " + ("installed" if available("pyarrow") else "not installed") + ")")
     tests = [test_durations, test_catalog, test_resolve, test_hash_and_lineage, test_store,
              test_sources, test_validity, test_builder, test_build_files, test_framing,
-             test_metrics, test_estimators, test_compat_and_training, test_jobs]
+             test_metrics, test_estimators, test_compat_and_training, test_jobs,
+             test_api_routes]
     if "--influx" in sys.argv:
         tests.append(test_influx_live)
     for test in tests:

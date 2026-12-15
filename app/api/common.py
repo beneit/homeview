@@ -48,7 +48,7 @@ FEATURE_REASONS = {
     "tapo": "python-kasa is not installed or the Tapo account is missing",
     "write_config": "the config directory is not writable",
     "system": "system control is not available",
-    "models_runtime": "models are not available yet",
+    "models_runtime": "the models runtime is not running (see the webservice log)",
     "sklearn": "scikit-learn is not installed",
 }
 
@@ -80,12 +80,19 @@ class Services:
         root (str): the project directory (where ``.update_trigger`` goes).
         assets_dir (str): where the floorplan drawing lives (next to the
             widgets): ``static/widgets`` live, ``demo/assets`` in the export.
+        model_store (app.models.store.ModelStore): the Models tab's files, or
+            None (the models routes then answer 503).
+        model_jobs (app.models.jobs.JobQueue): where builds and training are
+            queued.
+        model_runtime (app.models.runtime.ModelRuntime): the thread that runs
+            the queue; ``models_runtime`` is available while it runs.
     """
 
     def __init__(self, *, dashboard_config, device_config, influx_client=None,
                  influx_org=None, zigbee_client=None, devices=None, world=None,
                  automation_store=None, floorplan_store=None, catalog=None,
-                 status_path=None, root=".", assets_dir="static/widgets"):
+                 status_path=None, root=".", assets_dir="static/widgets",
+                 model_store=None, model_jobs=None, model_runtime=None):
         from app.devices import Devices
 
         self.dashboard_config = dashboard_config or {}
@@ -102,6 +109,9 @@ class Services:
         self.status_path = status_path
         self.root = root
         self.assets_dir = assets_dir
+        self.model_store = model_store
+        self.model_jobs = model_jobs
+        self.model_runtime = model_runtime
 
         self.timezone = self.dashboard_config.get("timezone", "Europe/Berlin")
         self.dash_cfg = self.dashboard_config.get("dashboard") or {}
@@ -174,6 +184,13 @@ class Services:
         directory = os.path.dirname(os.path.abspath(path))
         return os.access(directory, os.W_OK)
 
+    def models_ok(self):
+        """Can jobs run? Only while the runtime thread (which holds the
+        runtime lock) is alive."""
+        runtime = self.model_runtime
+        return (self.model_store is not None and self.model_jobs is not None
+                and runtime is not None and bool(runtime.running))
+
     def features(self):
         """The ``features`` block of ``api/capabilities``."""
         # Only asking whether it is installed; importing it would take seconds.
@@ -184,7 +201,7 @@ class Services:
             "tapo": self.tapo_ok(),
             "write_config": self.config_writable(),
             "system": True,
-            "models_runtime": False,
+            "models_runtime": self.models_ok(),
             "sklearn": has_sklearn,
         }
 
@@ -195,6 +212,7 @@ class Services:
             "tapo": self.tapo_ok,
             "write_config": self.config_writable,
             "system": lambda: True,
+            "models_runtime": self.models_ok,
         }
         check = checks.get(name)
         return check() if check else bool(self.features().get(name))

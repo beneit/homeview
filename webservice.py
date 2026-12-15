@@ -254,6 +254,9 @@ SERVICES = Services(
     catalog=FIELD_CATALOG,
     root=PROJECT_ROOT,
     assets_dir=WIDGETS_DIR,
+    model_store=MODEL_STORE,
+    model_jobs=MODEL_JOBS,
+    model_runtime=MODEL_RUNTIME,
 )
 register_api(app, SERVICES)
 

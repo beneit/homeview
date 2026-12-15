@@ -1196,3 +1196,29 @@ export async function modeMove(params, body) {
   simulate.saveModes(groups);
   return answer(group.id);
 }
+
+/* ------------------------------------------------------------------ *
+ *  Models tab                                                         *
+ * ------------------------------------------------------------------ */
+
+/*
+ * The demo has no data sets or models yet: the export bakes them with the
+ * real pipeline in build step 10 (designs/model-design.md, "Demo"), and
+ * these routes then read its documents. Until then the tab shows its
+ * empty states, and every action is greyed out (its route has demo: null).
+ */
+export async function modelExclusions() {
+  return { ok: true, exclusions: [], errors: [], nodes: [], version: "demo" };
+}
+
+export async function modelDatasets() {
+  return { ok: true, lineages: [], unreadable: [], version: "demo" };
+}
+
+export async function modelDataset(params) {
+  throw new ApiError(`no data set ${params.id}`, { status: 404 });
+}
+
+export async function modelJobs() {
+  return { ok: true, jobs: [], active: 0, runtime: false, note: "Jobs run on the live installation." };
+}

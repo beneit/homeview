@@ -1,0 +1,677 @@
+"""
+The documents the Models tab shows, and the form actions behind them
+(designs/model-design.md, "Frontend and API").
+
+``app/api/models.py`` is a thin blueprint: every route calls one function
+here (or in the store) and returns the result as JSON. Everything the page
+shows arrives finished: dates already in the installation's timezone and
+written for reading, labels for devices and fields, the coverage strip as
+fractions of the time range, which actions are possible and why not. The
+page renders and collects input; it computes nothing.
+
+Times typed into the forms may come without a UTC offset (an HTML
+``datetime-local`` field has none). They are read as wall-clock time in the
+installation's timezone here, so the page never works out an offset.
+"""
+
+import copy
+import hashlib
+import json
+
+import pandas as pd
+
+from app.models import schema
+from app.models.jobs import ACTIVE, list_jobs
+from app.models.store import StoreError, read_json, write_json
+
+FORM_MODES = ("new", "template", "version", "refresh", "draft")
+
+STATE_LABELS = {
+    "draft": "draft",
+    "built": "built",
+    "data_deleted": "data deleted",
+    "queued": "build queued",
+    "building": "building",
+    "failed": "build failed",
+}
+JOB_LABELS = {"build": "Build", "rebuild": "Rebuild", "train": "Train",
+              "retrain": "Retrain", "port": "Port"}
+CALENDAR_LABELS = {
+    "hour_local": "hour of day (local)",
+    "hour_utc": "hour of day (UTC)",
+    "day_of_week": "day of week",
+    "day_of_year": "day of year",
+}
+ROLE_LABELS = {"input": "input", "target": "target", "both": "both"}
+FILL_LABELS = {"linear": "linear", "step": "step (hold)"}
+JOBS_SHOWN_SECONDS = 24 * 3600     # finished jobs stay in the strip this long
+
+
+def version_of(doc):
+    """A short hash of a document: the page rebuilds only when it changes."""
+    text = json.dumps(doc, sort_keys=True, default=str, separators=(",", ":"))
+    return hashlib.sha1(text.encode("utf-8")).hexdigest()[:12]
+
+
+# ---------------------------------------------------------------------- #
+#  Times and names                                                       #
+# ---------------------------------------------------------------------- #
+def localize(value, tz):
+    """
+    A time from a form: with an offset it is kept as it is; without one
+    ("2026-10-12T08:00") it is wall-clock time in ``tz``. Anything that is
+    not a time is returned unchanged, for the validator to name.
+    """
+    if not isinstance(value, str) or not value.strip():
+        return value
+    try:
+        ts = pd.Timestamp(value.strip())
+    except (ValueError, TypeError):
+        return value
+    if ts is pd.NaT:
+        return value
+    if ts.tzinfo is not None:
+        return value
+    # The hour that occurs twice in October is read as the first (summer
+    # time); the one that does not exist in March moves forward.
+    ts = ts.tz_localize(tz, ambiguous=True, nonexistent="shift_forward")
+    return ts.isoformat()
+
+
+def localize_draft(draft, tz):
+    """:func:`localize` on every time in a data set draft."""
+    d = copy.deepcopy(draft) if isinstance(draft, dict) else {}
+    for key in ("start", "end"):
+        if key in d:
+            d[key] = localize(d[key], tz)
+    if isinstance(d.get("exclusions"), list):
+        for ex in d["exclusions"]:
+            if isinstance(ex, dict):
+                for key in ("start", "end"):
+                    if key in ex:
+                        ex[key] = localize(ex[key], tz)
+    return d
+
+
+def when(value, tz, with_time=True):
+    """'2026-10-12T00:00:00+02:00' -> '12.10.2026 00:00' (in ``tz``)."""
+    if not value:
+        return "—"
+    try:
+        ts = schema.parse_time(value).tz_convert(tz)
+    except ValueError:
+        return str(value)
+    return ts.strftime("%d.%m.%Y %H:%M" if with_time else "%d.%m.%Y")
+
+
+def span_text(start, end, tz):
+    """'12.10.2026 00:00 – 19.10.2026 00:00 (7d)'."""
+    try:
+        seconds = int((schema.parse_time(end) - schema.parse_time(start)).total_seconds())
+        length = f" ({schema.human_duration(seconds)})" if seconds > 0 else ""
+    except ValueError:
+        length = ""
+    return f"{when(start, tz)} – {when(end, tz)}{length}"
+
+
+def node_name(store, node):
+    return (store.device_config.get(node) or {}).get("name", node)
+
+
+def channel_label(store, node, field):
+    """'Living Room · Temperature'."""
+    return f"{node_name(store, node)} · {field}"
+
+
+def _unit(store, node, field):
+    """The unit as the rest of the app shows it ("°C" for "C")."""
+    from app.automation.schema import display_unit
+    unit = ((store.catalog.get(node) or {}).get(field) or {}).get("unit") or ""
+    return display_unit(unit) if unit else ""
+
+
+def node_choices(store):
+    """Every node that has a channel, for the exclusion editors."""
+    return sorted(({"value": node, "label": node_name(store, node)}
+                   for node in store.catalog),
+                  key=lambda c: c["label"].lower())
+
+
+# ---------------------------------------------------------------------- #
+#  Exclusions                                                            #
+# ---------------------------------------------------------------------- #
+def exclusion_row(store, ex):
+    """One exclusion with what the list shows of it."""
+    nodes = ex.get("nodes") or []
+    return dict(ex,
+                span=span_text(ex.get("start"), ex.get("end"), store.tz),
+                applies_to=("every data set" if not nodes else
+                            "data sets using " + ", ".join(node_name(store, n) for n in nodes)))
+
+
+def exclusions_doc(store):
+    items, errors = store.exclusions()
+    doc = {
+        "exclusions": [exclusion_row(store, ex) for ex in items],
+        "errors": [f"{k}: {v}" if k else v for k, v in errors.items()],
+        "nodes": node_choices(store),
+    }
+    doc["version"] = version_of(doc)
+    return doc
+
+
+def exclusion_input(body, tz):
+    """The add/edit body, with form times read in the local timezone."""
+    ex = {k: body.get(k) for k in ("start", "end", "nodes", "note") if k in body}
+    for key in ("start", "end"):
+        if key in ex:
+            ex[key] = localize(ex[key], tz)
+    return ex
+
+
+# ---------------------------------------------------------------------- #
+#  Jobs                                                                  #
+# ---------------------------------------------------------------------- #
+def job_row(store, job):
+    target = job.get("dataset") or job.get("model") or ""
+    kind = job.get("kind") or ""
+    progress = job.get("progress") or {}
+    return {
+        "id": job.get("id"),
+        "kind": kind,
+        "dataset": job.get("dataset"),
+        "model": job.get("model"),
+        "label": f"{JOB_LABELS.get(kind, kind)} {target}".strip(),
+        "state": job.get("state"),
+        "fraction": progress.get("fraction"),
+        "message": progress.get("message"),
+        "error": job.get("error"),
+        "created": when(job.get("created"), store.tz),
+        "finished": when(job.get("finished"), store.tz) if job.get("finished") else None,
+        "restartable": job.get("state") in ("failed", "interrupted"),
+    }
+
+
+def jobs_doc(store, jobs=None, now=None):
+    """
+    The job strip: every queued or running job, and the finished ones of the
+    last day, newest first. A job file's ``context`` (paths) and ``pid`` stay
+    on the server.
+    """
+    jobs = list_jobs(store.jobs_dir) if jobs is None else jobs
+    now = schema.parse_time(now) if now is not None else schema.now_utc()
+    shown = []
+    for job in reversed(jobs):
+        if job.get("state") not in ACTIVE:
+            try:
+                finished = schema.parse_time(job.get("finished") or job.get("created"))
+            except ValueError:
+                continue
+            if (now - finished).total_seconds() > JOBS_SHOWN_SECONDS:
+                continue
+        shown.append(job_row(store, job))
+    return {"jobs": shown, "active": sum(1 for j in jobs if j.get("state") in ACTIVE)}
+
+
+# ---------------------------------------------------------------------- #
+#  Data sets: the list                                                   #
+# ---------------------------------------------------------------------- #
+def _models_by_dataset(store):
+    """``{dataset id: [model config, ...]}``, read without validation."""
+    out = {}
+    for model_id in store.model_ids():
+        try:
+            cfg = read_json(store.model_path(model_id)) or {}
+        except (json.JSONDecodeError, OSError):
+            continue
+        out.setdefault(cfg.get("dataset"), []).append(dict(cfg, id=model_id))
+    return out
+
+
+def _superseded_ids(store, configs):
+    """Data sets with a newer *built* version in their lineage."""
+    newest_built = {}
+    for ds_id, cfg in configs.items():
+        if store.is_frozen(ds_id):
+            lineage = cfg.get("lineage") or ds_id
+            newest_built[lineage] = max(newest_built.get(lineage, 0), int(cfg.get("version") or 0))
+    return {ds_id for ds_id, cfg in configs.items()
+            if int(cfg.get("version") or 0) < newest_built.get(cfg.get("lineage") or ds_id, 0)}
+
+
+def datasets_doc(store, jobs=None):
+    """
+    ``api/models/datasets``: every data set, grouped by lineage, newest
+    version first, with its state and flags.
+    """
+    jobs = list_jobs(store.jobs_dir) if jobs is None else jobs
+    globals_, _ = store.exclusions()
+    configs, problems = {}, {}
+    for ds_id in store.dataset_ids():
+        cfg, errors = store.load_dataset(ds_id)
+        if cfg is None:
+            problems[ds_id] = errors
+            continue
+        configs[ds_id] = cfg
+        problems[ds_id] = errors
+    superseded = _superseded_ids(store, configs)
+    models = _models_by_dataset(store)
+
+    groups = {}
+    for ds_id, cfg in configs.items():
+        state = store.dataset_state(ds_id, jobs)
+        entry = {
+            "id": ds_id,
+            "version": int(cfg.get("version") or 0),
+            "name": cfg.get("name") or ds_id,
+            "state": state,
+            "state_label": STATE_LABELS.get(state, state),
+            "superseded": ds_id in superseded,
+            "edited_after_build": store.edited_after_build(ds_id),
+            "flags": [f["message"] for f in store.exclusion_flags(cfg, globals_)],
+            "invalid": bool(problems.get(ds_id)),
+            "models": len(models.get(ds_id, [])),
+            "range": span_text(cfg.get("start"), cfg.get("end"), store.tz),
+        }
+        groups.setdefault(cfg.get("lineage") or ds_id, []).append(entry)
+
+    lineages = []
+    for lineage in sorted(groups):
+        versions = sorted(groups[lineage], key=lambda e: e["version"], reverse=True)
+        lineages.append({"lineage": lineage, "name": versions[0]["name"], "versions": versions})
+    unreadable = [{"id": ds_id, "error": "; ".join(errors.values())}
+                  for ds_id, errors in problems.items() if ds_id not in configs]
+    doc = {"lineages": lineages, "unreadable": unreadable}
+    doc["version"] = version_of(doc)
+    return doc
+
+
+# ---------------------------------------------------------------------- #
+#  Data sets: one in detail                                              #
+# ---------------------------------------------------------------------- #
+def _fraction(ts, start, length):
+    return round(min(1.0, max(0.0, (ts - start).total_seconds() / length)), 5)
+
+
+def coverage_strip(store, cfg, info):
+    """
+    The coverage strip: segments and exclusions as ``from``/``to`` fractions
+    of the data set's time range, ready to be drawn as positioned boxes.
+    """
+    try:
+        start, end = schema.parse_time(cfg["start"]), schema.parse_time(cfg["end"])
+    except (KeyError, ValueError):
+        return None
+    length = (end - start).total_seconds()
+    if length <= 0:
+        return None
+    tz = store.tz
+    segments = []
+    for seg in (info or {}).get("segments") or ():
+        try:
+            a, b = schema.parse_time(seg["start"]), schema.parse_time(seg["end"])
+        except (KeyError, ValueError):
+            continue
+        segments.append({"from": _fraction(a, start, length), "to": _fraction(b, start, length),
+                         "title": f"{when(seg['start'], tz)} – {when(seg['end'], tz)} · "
+                                  f"{seg.get('length', '')} · {seg.get('samples', 0)} samples"})
+    exclusions = []
+    for ex in cfg.get("exclusions") or ():
+        try:
+            a, b = schema.parse_time(ex["start"]), schema.parse_time(ex["end"])
+        except (KeyError, ValueError, TypeError):
+            continue
+        if b <= start or a >= end:
+            continue
+        nodes = ex.get("nodes") or []
+        exclusions.append({
+            "from": _fraction(a, start, length), "to": _fraction(b, start, length),
+            "title": f"excluded: {span_text(ex['start'], ex['end'], tz)}"
+                     + (f" · {', '.join(node_name(store, n) for n in nodes)}" if nodes else "")
+                     + (f" · {ex['note']}" if ex.get("note") else "")})
+    split = None
+    sp = (info or {}).get("split") or {}
+    try:
+        split = {"train_end": _fraction(schema.parse_time(sp["train_end"]), start, length),
+                 "test_start": _fraction(schema.parse_time(sp["test_start"]), start, length)}
+    except (KeyError, ValueError, TypeError):
+        split = None
+    return {
+        "built": info is not None,
+        "segments": segments,
+        "exclusions": exclusions,
+        "split": split,
+        "start": when(cfg["start"], tz, with_time=False),
+        "end": when(cfg["end"], tz, with_time=False),
+    }
+
+
+def _config_facts(store, cfg):
+    """The configuration summary, as ``[label, text]`` pairs."""
+    tz = store.tz
+    inputs = cfg.get("inputs") or {}
+    split = cfg.get("split") or {}
+    facts = [
+        ["Id", cfg.get("id")],
+        ["Time range", span_text(cfg.get("start"), cfg.get("end"), tz)],
+        ["Horizons", ", ".join(cfg.get("horizons") or []) or "—"],
+        ["Frequency", cfg.get("frequency") or "—"],
+        ["Sample stride", cfg.get("sample_stride") or "—"],
+        ["Lags", ", ".join(inputs.get("lags") or []) or "—"],
+        ["Calendar", ", ".join(CALENDAR_LABELS.get(c, c) for c in inputs.get("calendar") or [])
+         or "none"],
+    ]
+    try:
+        facts.append(["Test set", f"the last {round(float(split['test_fraction']) * 100):g} % "
+                                  f"of the samples, at most {int(split['test_max_samples']):,}"])
+    except (KeyError, TypeError, ValueError):
+        facts.append(["Test set", "—"])
+    facts.append(["Live half-life", cfg.get("live_half_life") or "—"])
+    revision = cfg.get("revision")
+    if cfg.get("parent"):
+        facts.append(["Derived from", f"{cfg['parent']} ({'refresh to now' if revision == 'refresh' else 'edited'})"])
+    facts.append(["Created", when(cfg.get("created"), tz) if cfg.get("created") else "—"])
+    return facts
+
+
+def _channel_rows(store, cfg, info):
+    coverage = (info or {}).get("channels") or {}
+    rows = []
+    for ch in cfg.get("channels") or ():
+        if not isinstance(ch, dict):
+            continue
+        key = schema.channel_key(ch) if ch.get("node") and ch.get("field") else "?"
+        cov = coverage.get(key) or {}
+        gap = cov.get("longest_gap")
+        rows.append({
+            "key": key,
+            "label": channel_label(store, ch.get("node"), ch.get("field")),
+            "unit": _unit(store, ch.get("node"), ch.get("field")),
+            "role": ch.get("role"),
+            "fill": ch.get("fill"),
+            "max_gap": ch.get("max_gap"),
+            "scale": "yes" if ch.get("scale") else "no",
+            "coverage": (f"{cov['coverage'] * 100:.1f} %" if cov.get("coverage") is not None
+                         else None),
+            "longest_gap": (f"{gap['duration']} from {when(gap['start'], store.tz)}"
+                            if gap else None),
+        })
+    return rows
+
+
+def _build_facts(store, info, has_data):
+    """build.json, as ``[label, text]`` pairs, plus its warnings."""
+    tz = store.tz
+    rng, grid, sp = info.get("range") or {}, info.get("grid") or {}, info.get("split") or {}
+    segments = info.get("segments") or []
+    facts = [
+        ["Built", when(info.get("built_at"), tz)],
+        ["Data", f"{when(rng.get('first'), tz)} – {when(rng.get('last'), tz)}"
+         if rng.get("first") else "no usable data"],
+        ["Coverage", f"{(grid.get('coverage') or 0) * 100:.1f} % of the grid, "
+                     f"in {len(segments)} segment{'' if len(segments) == 1 else 's'}"],
+    ]
+    dropped = info.get("dropped_segments") or {}
+    if dropped.get("count"):
+        facts.append(["Dropped", f"{dropped['count']} segment{'' if dropped['count'] == 1 else 's'} "
+                                 f"shorter than {dropped.get('shorter_than')}"])
+    if sp:
+        facts.append(["Samples", f"{sp.get('samples', 0):,} (train {sp.get('train_samples', 0):,}"
+                                 f" · test {sp.get('test_samples', 0):,})"])
+        facts.append(["Training part", f"{when(sp.get('train_start'), tz)} – {when(sp.get('train_end'), tz)}"])
+        facts.append(["Test part", f"{when(sp.get('test_start'), tz)} – {when(sp.get('test_end'), tz)}"
+                                   f" (embargo {sp.get('embargo')})"])
+        targets = sp.get("test_targets") or {}
+        if targets:
+            facts.append(["Test targets", " · ".join(f"+{h}: {n:,}" for h, n in targets.items())])
+    facts.append(["Data on disk", info.get("segments_file") if has_data
+                  else "deleted (rebuild to train on it)"])
+    warnings = list(info.get("warnings") or [])
+    rebuild = info.get("rebuild")
+    if rebuild:
+        if rebuild.get("fingerprint_matches"):
+            facts.append(["Rebuilt", f"identical to the build of {when(rebuild.get('previous_built_at'), tz)}"])
+        else:
+            warnings.append("the rebuilt data differs from the original build of "
+                            f"{when(rebuild.get('previous_built_at'), tz)}: InfluxDB holds different data "
+                            f"for {', '.join(rebuild.get('differs') or []) or 'some channels'}")
+    return facts, warnings
+
+
+def _model_rows(store, configs):
+    rows = []
+    for cfg in configs:
+        try:
+            state = store.model_state(cfg["id"])
+        except StoreError:
+            state = {"state": "unknown", "obsolete": False}
+        rows.append({"id": cfg["id"], "name": cfg.get("name") or cfg["id"],
+                     "model": cfg.get("model"), "state": state.get("state"),
+                     "obsolete": state.get("obsolete"), "active": bool(cfg.get("active"))})
+    return rows
+
+
+def _allowed(ok, reason=""):
+    return {"ok": bool(ok), "reason": "" if ok else reason}
+
+
+def dataset_detail(store, ds_id, jobs=None):
+    """
+    ``api/models/datasets/<id>``. Raises StoreError if there is no such data
+    set.
+    """
+    jobs = list_jobs(store.jobs_dir) if jobs is None else jobs
+    cfg, errors = store.load_dataset(ds_id)
+    if cfg is None:
+        raise StoreError(errors or {"": f"no data set {ds_id!r}"})
+    info = store.build_info(ds_id)
+    state = store.dataset_state(ds_id, jobs)
+    frozen = store.is_frozen(ds_id)
+    has_data = store.segments_path(ds_id) is not None
+    edited = store.edited_after_build(ds_id)
+    busy = any(j.get("dataset") == ds_id and j.get("state") in ACTIVE for j in jobs)
+    by_dataset = _models_by_dataset(store)
+    models = by_dataset.get(ds_id, [])
+    configs = {}
+    for other in store.lineages().get(cfg.get("lineage") or ds_id, []):
+        ocfg, _ = store.load_dataset(other)
+        if ocfg is not None:
+            configs[other] = ocfg
+    superseded = ds_id in _superseded_ids(store, configs)
+
+    parent = None
+    if cfg.get("parent"):
+        pcfg, _ = store.load_dataset(cfg["parent"])
+        if pcfg is not None:
+            parent = {"id": cfg["parent"], "name": pcfg.get("name") or cfg["parent"],
+                      "models": _model_rows(store, by_dataset.get(cfg["parent"], []))}
+
+    last_job = None
+    mine = [j for j in jobs if j.get("dataset") == ds_id]
+    if mine:
+        last_job = job_row(store, max(mine, key=lambda j: j.get("created") or ""))
+
+    build_facts, warnings = _build_facts(store, info, has_data) if info else ([], [])
+    invalid = "the config has errors: fix them in the file, or edit the draft" \
+        if not frozen else "the config has errors"
+    running = "a job for this data set is queued or running"
+    actions = {
+        "build": _allowed(not frozen and not errors and not busy,
+                          running if busy else invalid if errors else "already built"),
+        "edit_draft": _allowed(not frozen and not busy,
+                               running if busy else "built data sets are frozen: edit as a new version"),
+        "rebuild": _allowed(frozen and not edited and not busy,
+                            "never built" if not frozen else running if busy
+                            else "edited after build: revert, or save the edits as a new version"),
+        "delete_data": _allowed(has_data and not busy, running if busy else "no data on disk"),
+        "delete": _allowed(not models and not busy,
+                           running if busy else f"{len(models)} model"
+                           f"{'' if len(models) == 1 else 's'} on it"),
+        "version": _allowed(frozen and not edited and not errors,
+                            "a draft is edited directly" if not frozen
+                            else "edited after build: revert, or save the edits as a new version"
+                            if edited else "the config has errors"),
+        "refresh": _allowed(frozen and not edited and not errors,
+                            "a draft is edited directly" if not frozen
+                            else "edited after build: revert, or save the edits as a new version"
+                            if edited else "the config has errors"),
+        "template": _allowed(True),
+        "behaviour": _allowed(True),
+        "revert": _allowed(edited, "not edited after build"),
+        "save_edits": _allowed(edited, "not edited after build"),
+    }
+
+    doc = {
+        "id": ds_id,
+        "name": cfg.get("name") or ds_id,
+        "lineage": cfg.get("lineage") or ds_id,
+        "version": int(cfg.get("version") or 0),
+        "config": cfg,
+        "errors": [f"{k}: {v}" if k else v for k, v in errors.items()],
+        "state": state,
+        "state_label": STATE_LABELS.get(state, state),
+        "frozen": frozen,
+        "superseded": superseded,
+        "edited_after_build": edited,
+        "flags": store.exclusion_flags(cfg),
+        "facts": _config_facts(store, cfg),
+        "channels": _channel_rows(store, cfg, info),
+        "exclusions": [dict(ex, span=span_text(ex.get("start"), ex.get("end"), store.tz),
+                            applies_to=", ".join(node_name(store, n) for n in ex.get("nodes") or [])
+                            or "all channels")
+                       for ex in cfg.get("exclusions") or () if isinstance(ex, dict)],
+        "build": {"facts": build_facts, "warnings": warnings} if info else None,
+        "strip": coverage_strip(store, cfg, info),
+        "models": _model_rows(store, models),
+        "parent": parent,
+        "last_job": last_job,
+        "actions": actions,
+    }
+    doc["page_version"] = version_of(doc)
+    return doc
+
+
+# ---------------------------------------------------------------------- #
+#  The data set form                                                     #
+# ---------------------------------------------------------------------- #
+def form_options(store):
+    """What the form's pickers offer."""
+    channels = []
+    for node, fields in store.catalog.items():
+        for field, f in fields.items():
+            unit = _unit(store, node, field)
+            channels.append({"node": node, "field": field,
+                             "label": channel_label(store, node, field)
+                             + (f" ({unit})" if unit else "")})
+    channels.sort(key=lambda c: c["label"].lower())
+    return {
+        "channels": channels,
+        "nodes": node_choices(store),
+        "roles": [{"value": k, "label": v} for k, v in ROLE_LABELS.items()],
+        "fills": [{"value": k, "label": v} for k, v in FILL_LABELS.items()],
+        "calendar": [{"value": k, "label": v} for k, v in CALENDAR_LABELS.items()],
+        "timezone": store.tz,
+    }
+
+
+def _strip_bookkeeping(cfg):
+    return {k: copy.deepcopy(v) for k, v in cfg.items() if k not in schema.BOOKKEEPING_FIELDS}
+
+
+def _form_args(body):
+    """``(mode, base_id)`` from a form request; raises StoreError."""
+    mode = body.get("as") or "new"
+    if mode not in FORM_MODES:
+        raise StoreError({"": f"unknown form mode {mode!r}"})
+    base_id = body.get("from")
+    if mode != "new" and not base_id:
+        raise StoreError({"": f"a {mode} form needs the data set it starts from"})
+    return mode, (base_id if mode != "new" else None)
+
+
+def starting_draft(store, mode, base_id, keep="start", now=None):
+    """What the form opens with."""
+    if mode == "new":
+        return {}
+    if mode == "draft":
+        return _strip_bookkeeping(store.dataset(base_id))
+    return store.derive(base_id, mode, now=now, keep=keep)
+
+
+def resolve_form(store, body, now=None):
+    """
+    ``POST api/models/datasets/resolve``.
+
+    Body: ``{"draft", "touched", "as", "from", "keep", "options"}``. Without
+    a ``draft`` the form is opening: the starting draft (empty, the draft's
+    content, or derived from ``from``) is resolved and returned, with
+    nothing touched yet.
+
+    A new data set without a touched ``exclusions`` gets every global
+    exclusion that applies to its current range and nodes, recomputed as
+    they change; once the user removes or adds one, the list is theirs.
+    """
+    mode, base_id = _form_args(body)
+    draft = body.get("draft")
+    touched = body.get("touched")
+    if draft is None:
+        draft = starting_draft(store, mode, base_id, keep=body.get("keep") or "start", now=now)
+        touched = []
+    elif not isinstance(draft, dict):
+        raise StoreError({"": "the draft must be an object"})
+    if touched is not None and not isinstance(touched, list):
+        raise StoreError({"": "touched must be a list of paths, or null"})
+    draft = localize_draft(draft, store.tz)
+    if mode == "new" and touched is not None and not any(
+            p == "exclusions" or str(p).startswith("exclusions.") for p in touched):
+        draft.pop("exclusions", None)
+    result = store.resolve(draft, touched, base_id,
+                           None if mode in ("new", "draft") else mode, now=now)
+    result["as"] = mode
+    result["from"] = base_id
+    if base_id:
+        result["base"] = {"id": base_id, "name": store.dataset(base_id).get("name")}
+    if body.get("options"):
+        result["options"] = form_options(store)
+    return result
+
+
+def save_dataset(store, body, now=None):
+    """
+    ``POST api/models/datasets``: save a new data set from the form.
+
+    The draft is what the form showed (resolved), so it is resolved again
+    with every value counting as chosen (``touched`` None): what is saved is
+    exactly what was shown. Returns the saved config; raises StoreError.
+    """
+    mode, base_id = _form_args(body)
+    if mode == "draft":
+        raise StoreError({"": "a draft is changed with PUT api/models/datasets/<id>"})
+    draft = localize_draft(body.get("draft") or {}, store.tz)
+    if mode in ("version", "refresh"):
+        return store.create_dataset(draft, None, mode, base_id, now=now)
+    return store.create_dataset(draft, None, "template" if mode == "template" else None, now=now)
+
+
+def update_draft(store, ds_id, body, now=None):
+    """``PUT api/models/datasets/<id>``: replace a draft's content."""
+    draft = localize_draft(body.get("draft") or {}, store.tz)
+    return store.update_draft(ds_id, draft, None, now=now)
+
+
+def save_edits_as_version(store, ds_id, now=None):
+    """
+    A built data set whose data fields were edited by hand: keep the edits
+    as a new version and put the built version back as it was built.
+    """
+    with store._lock:
+        edited = store.dataset(ds_id)
+        if not store.edited_after_build(ds_id):
+            raise StoreError({"": f"{ds_id} has not been edited since its build"})
+        draft = _strip_bookkeeping(edited)
+        store.revert_dataset(ds_id)
+        try:
+            return store.create_dataset(draft, None, "version", ds_id, now=now)
+        except Exception:
+            write_json(store.dataset_path(ds_id), edited)     # leave it as it was
+            raise
