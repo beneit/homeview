@@ -44,7 +44,7 @@ CALENDAR_LABELS = {
 }
 ROLE_LABELS = {"input": "input", "target": "target", "both": "both"}
 FILL_LABELS = {"linear": "linear", "step": "step (hold)"}
-JOBS_SHOWN_SECONDS = 24 * 3600     # finished jobs stay in the strip this long
+DONE_SHOWN_SECONDS = 3600           # a successful job leaves the job board after an hour
 
 
 def version_of(doc):
@@ -200,26 +200,36 @@ def job_row(store, job):
         "created": when(job.get("created"), store.tz),
         "finished": when(job.get("finished"), store.tz) if job.get("finished") else None,
         "restartable": job.get("state") in ("failed", "interrupted"),
+        "dismissable": job.get("state") in ("done", "failed", "interrupted"),
     }
 
 
 def jobs_doc(store, jobs=None, now=None):
     """
-    The job strip: every queued or running job, and the finished ones of the
-    last day, newest first. A job file's ``context`` (paths) and ``pid`` stay
-    on the server.
+    The job board, newest first:
+
+    - queued and running jobs, always;
+    - failed and interrupted ones until they are restarted (the new job
+      takes their place) or dismissed: they need a decision;
+    - successful ones for an hour, or until dismissed: a receipt.
+
+    A job file's ``context`` (paths) and ``pid`` stay on the server.
     """
     jobs = list_jobs(store.jobs_dir) if jobs is None else jobs
     now = schema.parse_time(now) if now is not None else schema.now_utc()
     shown = []
     for job in reversed(jobs):
-        if job.get("state") not in ACTIVE:
-            try:
-                finished = schema.parse_time(job.get("finished") or job.get("created"))
-            except ValueError:
+        state = job.get("state")
+        if state not in ACTIVE:
+            if job.get("dismissed") or job.get("restarted_as"):
                 continue
-            if (now - finished).total_seconds() > JOBS_SHOWN_SECONDS:
-                continue
+            if state == "done":
+                try:
+                    finished = schema.parse_time(job.get("finished") or job.get("created"))
+                except ValueError:
+                    continue
+                if (now - finished).total_seconds() > DONE_SHOWN_SECONDS:
+                    continue
         shown.append(job_row(store, job))
     return {"jobs": shown, "active": sum(1 for j in jobs if j.get("state") in ACTIVE)}
 

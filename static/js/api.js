@@ -75,6 +75,7 @@ const ROUTES = {
   modelDatasetDelete:    { live: "api/models/datasets/{id}",           method: "DELETE", demo: null },
   modelJobs:             { live: "api/models/jobs",                    demo: adapter("modelJobs") },
   modelJobRestart:       { live: "api/models/jobs/{id}/restart",       method: "POST", demo: null },
+  modelJobDismiss:       { live: "api/models/jobs/{id}/dismiss",       method: "POST", demo: null },
   system:            { live: "api/system",                     demo: adapter("system") },
   systemUpdate:      { live: "api/system/update",              method: "POST", demo: null },
   // Asked for by the widgets (through window.homeview below), not by the tabs.

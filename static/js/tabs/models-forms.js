@@ -140,26 +140,61 @@ function labelled(label, ...content) {
   return h("div", { class: "row" }, h("span", { class: "lbl" }, label), ...content);
 }
 
-/** The explanation under a field. */
-function help(text) {
-  return h("div", { class: "field-help" }, text);
-}
+/** A label with its (i) explanation. */
+const explained = (label, text) => [label, ui.info(text)];
 
-const HELP = {
+const EXPLAIN = {
+  horizons: "How far ahead the models predict. Every target channel is predicted at every " +
+    "horizon, e.g. 15min, 1h, 8h, 24h: a few points ahead, not a curve. Each must be a " +
+    "multiple of the frequency.\n\nHorizons and targets define what the data set is: " +
+    "changing them later makes a new data set (from template), not a new version.",
   frequency: "The time grid every channel is resampled to: readings are averaged (or, for step " +
-    "channels, the last value is held) into bins of this length, and gaps are judged on it. All " +
-    "lags, horizons and the stride are counted in these steps, so each must be a multiple of it. " +
-    "A finer grid keeps more detail and makes the data set bigger; it rarely needs to be finer " +
-    "than your shortest horizon divided by 15.",
-  lags: "How far back the inputs look. For every input channel, a model can see its value at " +
-    "each lag before the moment it predicts from: 0 is the value now, 1h the value an hour " +
-    "earlier. Several lags let a model see trends (rising, falling, how fast). Each model can " +
-    "use a subset of what is offered here.",
+    "channels, the last value is held) into bins of this length, and gaps are judged on it.\n\n" +
+    "Lags, horizons and the stride are counted in these steps, so each must be a multiple of " +
+    "it. A finer grid keeps more detail and makes the data set bigger; it rarely needs to be " +
+    "finer than your shortest horizon divided by 15.",
+  channels: "The sensors the data set is made of. Pick one in the last row and a new empty " +
+    "row appears; already chosen sensors are not offered again. The unit boxes filter the " +
+    "list.\n\n" +
+    "Role: input (what models see), target (what they predict) or both.\n" +
+    "Fill: linear interpolates between readings (sensors that report on a fixed interval); " +
+    "step holds the last value (sensors that report on change).\n" +
+    "Max gap: the longest silence still bridged; longer and the data breaks into a new " +
+    "segment. It follows the horizons for targets (1.5 × the shortest) until you change it.\n" +
+    "Scaled: standardised before training; off for yes/no and on/off values.",
+  lags: "How far back the inputs look, in the same format as the horizons. For every input " +
+    "channel, a model can see its value at each lag before the moment it predicts from: 0 is " +
+    "the value now, 1h the value an hour earlier.\n\nSeveral lags let a model see trends " +
+    "(rising, falling, how fast), e.g. 0, 15min, 1h, 3h. Each model can use a subset of what " +
+    "is offered here.",
+  calendar: "Inputs computed from the time itself, so a model can learn routines. Each is " +
+    "encoded as a sine and a cosine, so the end of a cycle sits next to its start (23:59 next " +
+    "to 00:00, Sunday next to Monday).\n\n" +
+    "Hour of day (local): wall-clock time in your timezone, minutes included. It jumps by an " +
+    "hour at a clock change, on purpose: routines follow the clock.\n" +
+    "Hour of day (UTC): close to solar time, for what the sun drives (outdoor temperature).\n" +
+    "Day of week: Monday to Sunday, local.\n" +
+    "Day of year: the position in the year (leap years included); it tells a model little " +
+    "unless the data set spans a year or more.",
+  testset: "The most recent part of the data, held back from training. Every model on the " +
+    "data set is scored on exactly these samples: data it has never seen, the same for all " +
+    "models, so their scores compare.\n\nIt is the given fraction of the samples, but at " +
+    "most the given number, so a long data set does not spend weeks on testing. A gap as " +
+    "long as the longest horizon separates it from the training part, so no training target " +
+    "falls inside the test period.",
+  exclusions: "Time periods left out of this data set: no segment contains them.\n\n" +
+    "Global exclusions that overlap the time range and concern these sensors are added on " +
+    "their own while you have not changed the list; any others are offered below with " +
+    "“+ apply”. Own exclusions apply to this data set only.",
   stride: "How often a training example is cut from the grid. Each example is one moment t: the " +
-    "inputs at t (and their lags) and the targets at t + each horizon. At 5min, one example per " +
-    "5 minutes. Neighbouring examples are almost the same, so a stride above the frequency " +
-    "costs little accuracy and saves memory and training time. The test set's cap counts " +
-    "examples, so the stride also decides how much time the test set spans.",
+    "inputs at t (and their lags) and the targets at t + each horizon. At 5min, one example " +
+    "per 5 minutes.\n\nNeighbouring examples are almost the same, so a stride above the " +
+    "frequency costs little accuracy and saves memory and training time. The test set's cap " +
+    "counts examples, so the stride also decides how much time the test set spans.",
+  halflife: "How fast the live metric forgets. Each model's error on live predictions is an " +
+    "average in which an error one half-life old counts half as much as a new one.\n\n" +
+    "Short: reacts quickly when a model gets worse, but is noisy. Long: steady. It can be " +
+    "changed later without a new version.",
 };
 
 /* ------------------------------------------------------------------ *
@@ -173,8 +208,8 @@ const HEADINGS = {
   draft: (base) => `Edit draft ${base.id}`,
 };
 const NOTES = {
-  new: "Every default is filled in as you go and written into the file. The data set is " +
-    "frozen once it is built.",
+  new: "Every default is filled in as you go and written into the file. A draft can be " +
+    "saved unfinished and edited later; the data set is frozen once it is built.",
   template: "A new data set with its own lineage. Models are not copied.",
   version: "Targets and horizons are fixed within a lineage; to change them, use “New data " +
     "set from template”.",
@@ -259,7 +294,8 @@ export async function openDatasetForm(slot, { mode, from = null, keep = "start" 
   function apply(result) {
     draft = structuredClone(result.resolved);
     prefill = (result.prefill && result.prefill.exclusions) || [];
-    if ((draft.channels || []).length !== channelsBody.children.length) renderChannels();
+    // (+1: the empty row at the end)
+    if ((draft.channels || []).length + 1 !== channelsBody.children.length) renderChannels();
     renderExclusionsIfChanged();
     refreshBindings();
     board.show(result.errors, result.hints);
@@ -342,6 +378,9 @@ export async function openDatasetForm(slot, { mode, from = null, keep = "start" 
       h("button", { class: "btn chip", onclick: () => setAllGroups(true) }, "all"),
       h("button", { class: "btn chip", onclick: () => setAllGroups(false) }, "none")));
   const pickerFilter = (option) => shownGroups.has(option.group);
+  /** Row i's list: the shown units, without the sensors other rows have. */
+  const filterFor = (i) => (option) => pickerFilter(option) && !(draft.channels || []).some((c, j) =>
+    j !== i && c.node === option.value.node && c.field === option.value.field);
 
   // The sensor picked last: a new row's list opens there.
   let lastPicked = null;
@@ -386,7 +425,7 @@ export async function openDatasetForm(slot, { mode, from = null, keep = "start" 
       untouchChannel(i);
       touch(`${p}.node`);
       renderExclusionsIfChanged();
-    }, { placeholder: "sensor · field", filter: pickerFilter, anchor: anchorFor(i) });
+    }, { placeholder: "sensor · field", filter: filterFor(i), anchor: anchorFor(i) });
     if (isLocked) {
       picker.querySelector("input").disabled = true;
       picker.title = "a target of this lineage";
@@ -409,28 +448,36 @@ export async function openDatasetForm(slot, { mode, from = null, keep = "start" 
         picker,
         choice(`${p}.role`, roles),
         choice(`${p}.fill`, options.fills),
-        h("label", { class: "inline", title: "longest gap bridged, e.g. 22.5min, 1h" }, "max gap ",
+        h("label", { class: "inline" }, "max gap ",
           input(`${p}.max_gap`, { cls: "short" })),
         checkbox(`${p}.scale`, "scaled"),
         remove),
       board.slot(p));
   }
 
+  /**
+   * The empty row at the end. It is not part of the draft: picking a sensor
+   * in it adds the channel, and a new empty row appears below.
+   */
+  function newChannelRow() {
+    const i = (draft.channels || []).length;
+    const picker = ui.searchSelect(channelOptions, null, (value) => {
+      draft.channels = draft.channels || [];
+      draft.channels.push({ node: value.node, field: value.field, role: "input" });
+      lastPicked = { node: value.node, field: value.field };
+      touch(`channels.${i}.node`);
+      renderChannels();
+      renderExclusionsIfChanged();
+    }, { placeholder: "add a sensor · field…", filter: filterFor(i), anchor: anchorFor(i) });
+    const remove = h("button", { class: "arrow", disabled: true, title: "nothing chosen yet" }, "✕");
+    return h("div", { class: "channel-row new" }, h("div", { class: "cells" }, picker, remove));
+  }
+
   function renderChannels() {
     bindings = bindings.filter((b) => !b.path.startsWith("channels."));
     board.drop("channels.");
-    ui.replace(channelsBody, (draft.channels || []).map(channelRow));
+    ui.replace(channelsBody, (draft.channels || []).map(channelRow), newChannelRow());
   }
-
-  const addChannel = h("button", { class: "btn", title: "Add a sensor field" }, "+ Channel");
-  addChannel.addEventListener("click", () => {
-    draft.channels = draft.channels || [];
-    draft.channels.push({ node: null, field: null, role: "input" });
-    edits += 1;
-    renderChannels();
-    schedule();
-    channelsBody.lastChild.querySelector("input").focus();
-  });
 
   /* ---- exclusions -------------------------------------------------------- */
   const exclusionsBox = h("div");
@@ -590,8 +637,7 @@ export async function openDatasetForm(slot, { mode, from = null, keep = "start" 
 
   const timeInput = { type: "datetime-local", read: localInput };
   ui.replace(slot, h("div", { class: "editor model-form" },
-    h("div", { class: "heading" }, HEADINGS[mode](base)),
-    ui.note(NOTES[mode]),
+    h("div", { class: "heading" }, HEADINGS[mode](base), ui.info(NOTES[mode])),
     top,
     keepRow,
     labelled("name", input("name", { cls: "wide", placeholder: "what this data set is for" })),
@@ -599,28 +645,26 @@ export async function openDatasetForm(slot, { mode, from = null, keep = "start" 
     labelled("from", input("start", timeInput), "to", input("end", timeInput),
       h("span", { class: "unit" }, options.timezone)),
     board.slot("start"), board.slot("end"),
-    labelled("horizons", input("horizons", {
+    labelled(explained("horizons", EXPLAIN.horizons), input("horizons", {
       read: listText, write: listValue, cls: "wide", disabled: lockHorizons,
       placeholder: "how far ahead to predict, e.g. 15min, 1h, 8h, 24h",
     })),
     board.slot("horizons"),
-    labelled("frequency", input("frequency", { cls: "short" })),
-    help(HELP.frequency),
+    labelled(explained("frequency", EXPLAIN.frequency), input("frequency", { cls: "short" })),
     board.slot("frequency"),
-    h("div", { class: "part" }, "Channels"),
+    h("div", { class: "part" }, "Channels", ui.info(EXPLAIN.channels)),
     groupRow,
     board.slot("channels"),
     channelsBody,
-    h("div", { class: "row" }, addChannel),
     h("div", { class: "part" }, "Inputs the data set offers"),
-    labelled("lags", input("inputs.lags", { read: listText, write: listValue, cls: "wide",
-      placeholder: "how far back each input is read, e.g. 0, 15min, 1h" })),
-    help(HELP.lags),
+    labelled(explained("lags", EXPLAIN.lags), input("inputs.lags", {
+      read: listText, write: listValue, cls: "wide",
+      placeholder: "how far back to look, e.g. 0, 15min, 1h, 3h" })),
     board.slot("inputs.lags"),
-    labelled("calendar", calendarBox),
+    labelled(explained("calendar", EXPLAIN.calendar), calendarBox),
     board.slot("inputs.calendar"),
     board.slot("inputs"),
-    h("div", { class: "part" }, "Test set"),
+    h("div", { class: "part" }, "Test set", ui.info(EXPLAIN.testset)),
     labelled("fraction", input("split.test_fraction", {
       type: "number", write: numberValue, attrs: { step: "0.05", min: "0.05", max: "0.95" } }),
     h("span", { class: "unit" }, "of the samples, the most recent ones"),
@@ -628,15 +672,13 @@ export async function openDatasetForm(slot, { mode, from = null, keep = "start" 
     input("split.test_max_samples", { type: "number", write: numberValue, attrs: { step: "1", min: "1" } }),
     h("span", { class: "unit" }, "samples")),
     board.slot("split.test_fraction"), board.slot("split.test_max_samples"), board.slot("split"),
-    h("div", { class: "part" }, "Exclusions"),
+    h("div", { class: "part" }, "Exclusions", ui.info(EXPLAIN.exclusions)),
     board.slot("exclusions"),
     exclusionsBox,
     h("div", { class: "part" }, "Sampling and live metrics"),
-    labelled("stride", input("sample_stride", { cls: "short" })),
-    help(HELP.stride),
+    labelled(explained("stride", EXPLAIN.stride), input("sample_stride", { cls: "short" })),
     board.slot("sample_stride"),
-    labelled("half-life", input("live_half_life", { cls: "short" }),
-      h("span", { class: "unit" }, "how fast the live metric forgets (editable later)")),
+    labelled(explained("half-life", EXPLAIN.halflife), input("live_half_life", { cls: "short" })),
     board.slot("live_half_life"),
     h("div", { class: "row", style: { marginTop: "1.2em" } }, saveButton, buildButton, cancel, summary)));
 

@@ -20,6 +20,7 @@ and jobs (designs/model-design.md, "Frontend and API", build step 6).
     DELETE api/models/datasets/<id>                only when no model is on it
     GET    api/models/jobs                         the job strip
     POST   api/models/jobs/<id>/restart            a failed or interrupted job, again
+    POST   api/models/jobs/<id>/dismiss            take a finished job off the board
 
 Thin on purpose: every route calls one function of ``app/models/`` (mostly
 ``app.models.views`` and the store) and returns the result. Refusals from the
@@ -326,6 +327,21 @@ def jobs():
     queue = services().model_jobs
     return ok(**views.jobs_doc(store, queue.list() if queue else []),
               runtime=services().feature_ok("models_runtime"))
+
+
+@bp.route("/jobs/<job_id>/dismiss", methods=["POST"])
+def job_dismiss(job_id):
+    store, error = _store()
+    if error:
+        return error
+    queue = services().model_jobs
+    if queue is None:
+        return fail("models are not configured", 503, feature="models_runtime")
+    try:
+        queue.dismiss(job_id)
+    except ValueError as e:
+        return fail(str(e), 400)
+    return ok()
 
 
 @bp.route("/jobs/<job_id>/restart", methods=["POST"])

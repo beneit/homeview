@@ -23,6 +23,25 @@ import * as forms from "./models-forms.js";
 const { h } = ui;
 
 const JOBS_MS = 2000;
+
+const EXPLAIN = {
+  jobs: "Building a data set (and later training a model) is a job. Jobs run in the " +
+    "background on the Pi, one at a time and at low priority, so the dashboard stays " +
+    "responsive; they keep running when you leave this tab.\n\n" +
+    "Running and queued jobs are always listed. A failed one stays until you restart it " +
+    "(the new job takes its place) or dismiss it with ✕. A finished one stays for an hour " +
+    "as a receipt, or until dismissed.",
+  exclusions: "Time spans that have bad data: a holiday with the heating off, a sensor " +
+    "moved for an afternoon. They apply to every data set, or only to data sets that use " +
+    "the sensors you tick.\n\nA new data set initializes with every exclusion that " +
+    "overlaps its time range and concerns its sensors, and keeps its own copy. Exclusions " +
+    "added or changed later are flagged on the data sets they would affect.",
+  datasets: "A data set is a frozen selection of sensor history: which sensors, which " +
+    "time range, resampled to a grid and cut into gap-free segments. Models learn from it " +
+    "and are scored on its test part.\n\nOnce built it never changes. Changing it makes " +
+    "a new version (v2, v3, …); changing its targets or horizons makes a new data set, " +
+    "because models could no longer be compared.",
+};
 const LISTS_MS = 15000;
 
 let session = null;
@@ -115,13 +134,9 @@ export async function mount(container) {
   container.append(
     ui.title("📈 Models"),
     jobBox,
-    ui.sectionHead("Exclusions", addExclusion),
-    ui.note("Time spans that have bad data. New data set initializes with every exclusion that overlaps its time range and " +
-      "concerns its sensors."),
+    ui.sectionHead(["Exclusions", ui.info(EXPLAIN.exclusions)], addExclusion),
     exProblems, exSlot, exList, exFeedback,
-    ui.sectionHead("Data sets", newDataset),
-    ui.note("A data set is a frozen selection of sensor history, cut into gap-free segments. " +
-      "Changing it makes a new version; changing its targets or horizons makes a new data set."),
+    ui.sectionHead(["Data sets", ui.info(EXPLAIN.datasets)], newDataset),
     dsProblems, formSlot, selector, dsFeedback, detailBox);
 
   const sayEx = (text) => ui.setText(exFeedback, text || "");
@@ -146,6 +161,19 @@ export async function mount(container) {
         await pollJobs();
       }));
     }
+    const dismiss = job.dismissable
+      ? ui.needs(h("button", { class: "arrow", title: "Take it off the board" }, "✕"), "modelJobDismiss", null)
+      : null;
+    if (dismiss) {
+      dismiss.addEventListener("click", () => ui.busy(dismiss, async () => {
+        try {
+          await api.post("modelJobDismiss", {}, { id: job.id });
+        } catch (e) {
+          sayDs(ui.errorText(e));
+        }
+        await pollJobs();
+      }));
+    }
     const active = job.state === "queued" || job.state === "running";
     const detail = job.state === "failed" || job.state === "interrupted"
       ? job.error || job.state
@@ -154,8 +182,8 @@ export async function mount(container) {
       h("span", { class: "job-label" }, job.label),
       h("span", { class: `job-state ${job.state}` }, job.state),
       active ? bar : null,
-      h("span", { class: "job-detail" }, detail),
-      restart);
+      h("span", { class: "job-detail", title: detail }, detail),
+      restart, dismiss);
   }
 
   async function pollJobs() {
@@ -169,6 +197,7 @@ export async function mount(container) {
     const rows = doc.jobs.map(jobRow);
     if (doc.note) rows.unshift(h("div", { class: "job-note" }, doc.note));
     else if (!doc.runtime) rows.unshift(h("div", { class: "job-note warn" }, api.featureReason("models_runtime")));
+    if (rows.length) rows.unshift(h("div", { class: "job-board-title" }, "Jobs", ui.info(EXPLAIN.jobs)));
     ui.replace(jobBox, rows);
     jobBox.hidden = rows.length === 0;
 

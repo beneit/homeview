@@ -148,6 +148,8 @@ def canonical_duration(value):
 # ---------------------------------------------------------------------- #
 def parse_time(value):
     """ISO 8601 with an offset -> UTC Timestamp. Raises ValueError."""
+    if value is None or (isinstance(value, str) and not value.strip()):
+        raise ValueError("required")
     if isinstance(value, pd.Timestamp):
         ts = value
     else:

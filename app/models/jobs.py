@@ -133,14 +133,33 @@ class JobQueue:
         return job
 
     def restart(self, job_id):
-        """A failed or interrupted job, queued again as a new job."""
+        """
+        A failed or interrupted job, queued again as a new job. The old one
+        records ``restarted_as`` and leaves the job board: the new job takes
+        its place there.
+        """
         job = self.get(job_id)
         if job is None:
             raise ValueError(f"no job {job_id!r}")
         if job.get("state") not in ("failed", "interrupted"):
             raise ValueError(f"job {job_id} is {job.get('state')}, not failed or interrupted")
         target = {k: job[k] for k in ("dataset", "model") if job.get(k)}
-        return self.submit(job["kind"], **target, **(job.get("args") or {}))
+        new = self.submit(job["kind"], **target, **(job.get("args") or {}))
+        job["restarted_as"] = new["id"]
+        self._write(job)
+        return new
+
+    def dismiss(self, job_id):
+        """Take a finished job off the job board (its file stays, for the log)."""
+        job = self.get(job_id)
+        if job is None:
+            raise ValueError(f"no job {job_id!r}")
+        if job.get("state") not in FINISHED:
+            raise ValueError(f"job {job_id} is {job.get('state')}; only a finished job "
+                             f"can be dismissed")
+        job["dismissed"] = True
+        self._write(job)
+        return job
 
     def recover(self):
         """At start-up: whatever was running belongs to a previous process."""

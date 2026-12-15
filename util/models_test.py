@@ -484,6 +484,16 @@ def test_sources():
     first = obs["ble_in"][obs["ble_in"]["field"] == "Temperature"]["value"].iloc[0]
     check("the bin at t only holds data from [t - every, t)",
           math.isclose(f["Temperature"].iloc[0], first), (f, first))
+    chunked = InfluxSource(FakeInflux(obs), "org", "prefix", chunk="47min")
+    ok = True
+    for node, fields, every, fn in [("ble_in", ["Temperature", "Humidity"], 60, "mean"),
+                                    ("door", ["contact"], 300, "last")]:
+        a = files.binned(node, fields, start, stop, every, fn)
+        b = chunked.binned(node, fields, start, stop, every, fn)
+        ok = ok and a.index.equals(b.index) and np.allclose(a.to_numpy(), b.to_numpy(),
+                                                            equal_nan=True)
+    check("a long range is queried in pieces on the grid, with the same result",
+          ok and len(chunked.client.queries) > 2, len(chunked.client.queries))
     flux = influx.client.queries[0]
     check("the query converts to float, merges measurements, keeps empty bins",
           "toFloat()" in flux and 'group(columns: ["_field"])' in flux
@@ -1255,6 +1265,17 @@ def test_api_routes():
               store.dataset_state(v2["id"]) == "failed")
         r = client.post(f"/api/models/jobs/{failed[0]['id']}/restart")
         check("restart", r.status_code == 200 and r.get_json()["job"]["state"] == "queued")
+        board = client.get("/api/models/jobs").get_json()["jobs"]
+        check("... the new job takes the failed one's place on the board",
+              failed[0]["id"] not in [j["id"] for j in board]
+              and any(j["state"] == "queued" for j in board), board)
+        done = next(j for j in board if j["state"] == "done")
+        r = client.post(f"/api/models/jobs/{done['id']}/dismiss")
+        check("dismiss takes a finished job off the board", r.status_code == 200
+              and done["id"] not in [j["id"] for j in client.get("/api/models/jobs").get_json()["jobs"]])
+        check("a queued job cannot be dismissed",
+              client.post(f"/api/models/jobs/{next(j for j in board if j['state'] == 'queued')['id']}"
+                          f"/dismiss").status_code == 400)
 
         # -- unfinished drafts, order, unit groups -------------------------- #
         half = {"name": "Half done", "horizons": ["15min"],

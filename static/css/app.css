@@ -284,5 +284,23 @@ label.inline { font-size: 0.85em; color: var(--muted); white-space: nowrap; }
 .field-msg .hint, .editor .errors .hint { color: var(--amber); }
 .editor .errors .error, .editor .errors .hint { margin-bottom: 3px; }
 .strip.unbuilt { background: #242424; }
-.field-help { font-size: 0.75em; color: var(--faint); margin: -2px 0 8px 80px; max-width: 760px; line-height: 1.4; }
 .save-summary { margin-left: 8px; }
+
+/* ---- explanations: the (i) toggletip (ui.info) -------------------- */
+button.info {
+  display: inline-flex; align-items: center; justify-content: center; vertical-align: middle;
+  width: 16px; height: 16px; margin-left: 6px; padding: 0; border-radius: 50%;
+  border: 1px solid #555; background: transparent; color: #999;
+  font: italic 600 10px/1 Georgia, serif; cursor: help; text-transform: none; letter-spacing: 0;
+}
+button.info:hover, button.info[aria-expanded="true"] { border-color: #aaa; color: var(--text); background: #2a2a2a; }
+.info-tip {
+  position: fixed; z-index: 100; padding: 10px 12px; border-radius: 8px;
+  background: #262626; border: 1px solid #4a4a4a; box-shadow: 0 6px 20px rgba(0, 0, 0, 0.5);
+  color: #d6d6d6; font-size: 0.8rem; line-height: 1.45; white-space: pre-line; font-weight: normal;
+  text-transform: none; letter-spacing: normal; font-style: normal;
+}
+.job-board-title { font-size: 0.8em; color: #aaa; font-weight: 600; margin-bottom: 2px; }
+.model-form .lbl { min-width: 110px; white-space: nowrap; }
+.model-form > .field-msg { margin-left: 120px; }
+.model-form .channel-row.new .search-input { border-style: dashed; }

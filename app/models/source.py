@@ -71,12 +71,22 @@ class InfluxSource:
         org (str): the InfluxDB org.
         bucket_prefix (str): dashboard.json's ``influx.bucket``; the bucket of
             a node is ``<prefix>_<node>``.
+        chunk: the longest stretch asked for in one query ("7d"). A data
+            set spanning months is queried a week at a time: each query
+            stays small enough for a Pi to answer well inside the client's
+            timeout, and memory stays bounded. The pieces start and end on
+            the bin grid, so every window lies wholly in one piece and the
+            result is the same as one big query.
     """
 
-    def __init__(self, client, org, bucket_prefix):
+    QUERY_TIMEOUT_SEC = 300     # a job's client; the library's default is 10 s
+    CHUNK = "7d"
+
+    def __init__(self, client, org, bucket_prefix, chunk=CHUNK):
         self.client = client
         self.org = org
         self.bucket_prefix = bucket_prefix
+        self.chunk = _every_seconds(chunk)
 
     @classmethod
     def from_dashboard(cls, path=os.path.join("config", "dashboard.json")):
@@ -85,10 +95,16 @@ class InfluxSource:
         import json
         from influxdb_client import InfluxDBClient
         with open(path) as f:
-            influx = json.load(f)["influx"]
+            dashboard = json.load(f)
+        influx = dashboard["influx"]
+        models = dashboard.get("models") or {}
+        # Builds query long ranges; the library's default read timeout
+        # (10 s) is meant for dashboard requests, not for these.
+        timeout = float(models.get("query_timeout_sec", cls.QUERY_TIMEOUT_SEC))
         client = InfluxDBClient(url=influx["url"], token=influx["token"],
-                                org=influx["org"])
-        return cls(client, influx["org"], influx["bucket"])
+                                org=influx["org"], timeout=int(timeout * 1000))
+        return cls(client, influx["org"], influx["bucket"],
+                   chunk=models.get("query_chunk", cls.CHUNK))
 
     def bucket(self, node):
         return f"{self.bucket_prefix}_{node}"
@@ -97,10 +113,18 @@ class InfluxSource:
         from app.util.influxdb import query_binned
         _check_fn(fn)
         labels = grid_labels(start, stop, every)
-        raw = query_binned(self.client, self.org, self.bucket(node), list(fields),
-                           parse_time(start).to_pydatetime(),
-                           parse_time(stop).to_pydatetime(),
-                           _every_seconds(every), fn)
+        step = _every_seconds(every)
+        piece = max(step, self.chunk - self.chunk % step)     # a whole number of bins
+        start, stop = parse_time(start), parse_time(stop)
+        raw = {f: [] for f in fields}
+        a = start
+        while a < stop:
+            b = min(a + pd.Timedelta(seconds=piece), stop)
+            part = query_binned(self.client, self.org, self.bucket(node), list(fields),
+                                a.to_pydatetime(), b.to_pydatetime(), step, fn)
+            for field, points in part.items():
+                raw[field].extend(points)
+            a = b
         frame = pd.DataFrame(index=labels)
         for field in fields:
             points = raw.get(field) or []

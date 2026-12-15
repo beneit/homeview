@@ -83,6 +83,68 @@ export function sectionHead(text, ...right) {
   return h("div", { class: "section-head" }, h("h4", null, text), h("div", null, right));
 }
 
+/* ------------------------------------------------------------------ *
+ *  Explanations: the (i) toggletip                                    *
+ * ------------------------------------------------------------------ */
+let openTip = null;           // the hide() of the explanation on screen
+
+/**
+ * A small (i) next to a label that explains it. The text shows while the
+ * pointer is over it or it has keyboard focus; a click or tap pins it open
+ * (touch screens have no hover). Esc, a click elsewhere or scrolling closes
+ * it. One is open at a time. Errors are not explanations: they stay on the
+ * page, next to their field.
+ *
+ * @param {string} text  paragraphs separated by a blank line
+ * @returns {HTMLElement}
+ */
+export function info(text) {
+  const button = h("button", { type: "button", class: "info", "aria-label": "Explain", "aria-expanded": "false" }, "i");
+  let tip = null;
+  let pinned = false;
+
+  function place() {
+    const r = button.getBoundingClientRect();
+    const width = Math.min(380, window.innerWidth - 16);
+    tip.style.width = `${width}px`;
+    tip.style.left = `${Math.min(Math.max(8, r.left + r.width / 2 - width / 2), window.innerWidth - width - 8)}px`;
+    const below = r.bottom + 6;
+    tip.style.top = `${below + tip.offsetHeight > window.innerHeight - 8 ? Math.max(8, r.top - tip.offsetHeight - 6) : below}px`;
+  }
+  function show() {
+    if (tip) return;
+    if (openTip) openTip();
+    tip = h("div", { class: "info-tip", role: "tooltip" }, text);
+    document.body.append(tip);
+    place();
+    button.setAttribute("aria-expanded", "true");
+    openTip = hide;
+  }
+  function hide() {
+    if (!tip) return;
+    tip.remove();
+    tip = null;
+    pinned = false;
+    button.setAttribute("aria-expanded", "false");
+    if (openTip === hide) openTip = null;
+  }
+  button.addEventListener("mouseenter", show);
+  button.addEventListener("mouseleave", () => { if (!pinned) hide(); });
+  button.addEventListener("focus", show);
+  button.addEventListener("blur", hide);
+  button.addEventListener("click", (e) => {
+    e.preventDefault();
+    e.stopPropagation();
+    if (pinned) hide();
+    else { show(); pinned = true; }
+  });
+  return button;
+}
+
+document.addEventListener("keydown", (e) => { if (e.key === "Escape" && openTip) openTip(); });
+document.addEventListener("click", () => { if (openTip) openTip(); });
+document.addEventListener("scroll", () => { if (openTip) openTip(); }, true);
+
 /** The small grey note under a section heading. */
 export function note(text) {
   return h("div", { class: "section-note" }, text);
@@ -332,7 +394,13 @@ export function searchSelect(options, value, onChange, opts = {}) {
     // Nothing chosen yet: open where the anchor is, not at the top.
     const anchor = current === null || current === undefined ? opts.anchor && opts.anchor() : null;
     if (anchor === null || anchor === undefined) return;
-    const index = shown.findIndex((option) => same(option.value, anchor));
+    // The anchor itself may be filtered out (already taken): then open at
+    // the first option listed after it.
+    let index = shown.findIndex((option) => same(option.value, anchor));
+    if (index < 0) {
+      const at = options.findIndex((option) => same(option.value, anchor));
+      index = at < 0 ? -1 : shown.findIndex((option) => options.indexOf(option) > at);
+    }
     if (index < 0) return;
     highlighted = index;
     [...list.children].forEach((child, i) => child.classList.toggle("active", i === index));
