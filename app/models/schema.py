@@ -168,8 +168,19 @@ def format_time(ts, tz=DEFAULT_TZ):
     return ts.tz_convert(tz).floor("s").isoformat()
 
 
+_EPOCH = pd.Timestamp(0, tz="UTC")
+
+
 def epoch(ts):
-    return int(parse_time(ts).value // 10**9)
+    """Whole epoch seconds, whatever the Timestamp's resolution (pandas 3
+    keeps s/us where pandas 2 converted to ns)."""
+    return int((parse_time(ts) - _EPOCH) // pd.Timedelta(seconds=1))
+
+
+def epoch_seconds(index):
+    """A DatetimeIndex as int64 epoch seconds, independent of its resolution.
+    (``index.asi8`` is in the index's own unit: ns, us or s.)"""
+    return pd.DatetimeIndex(index).as_unit("s").asi8.astype("int64")
 
 
 def from_epoch(seconds):

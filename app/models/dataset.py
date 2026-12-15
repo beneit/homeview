@@ -148,7 +148,7 @@ def exclusion_masks(cfg, labels):
         (all channels, or those of the listed nodes).
     """
     freq = parse_duration(cfg["frequency"])
-    seconds = labels.asi8 // 10**9
+    seconds = schema.epoch_seconds(labels)
     excluded = np.zeros(len(labels), dtype=bool)
     per_channel = {schema.channel_key(c): np.zeros(len(labels), dtype=bool)
                    for c in cfg["channels"]}
@@ -179,7 +179,7 @@ def process(cfg, labels, raw, gap_override=None):
         invalid), ``valid`` ({key: mask}), ``usable`` (mask), ``segments``
         (list of (first_index, last_index) kept), ``dropped`` (count, points).
     """
-    seconds = labels.asi8 // 10**9
+    seconds = schema.epoch_seconds(labels)
     excluded, per_channel = exclusion_masks(cfg, labels)
     d = schema.durations(cfg)
     columns, valid = {}, {}
