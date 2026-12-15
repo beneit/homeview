@@ -97,3 +97,70 @@ def rename_db(client, org, old_bucket_name, new_bucket_name):
     # Delete the old bucket
     print(f"Deleting old bucket: {old_bucket_name}")
     buckets_api.delete_bucket(old_bucket_name, org=org)
+
+
+def _flux_time(ts):
+    """A UTC timestamp (datetime or pandas Timestamp) as a Flux time literal."""
+    if getattr(ts, "tzinfo", None) is None:
+        raise ValueError("binned queries need timezone-aware times")
+    return ts.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def binned_flux(bucket, fields, start, stop, every_seconds, fn="mean"):
+    """
+    The Flux query behind :func:`query_binned`.
+
+    - ``toFloat()`` first, so a boolean (a contact sensor's ``contact``) bins
+      like a number: ``mean`` would reject booleans, and 1.0/0.0 is what the
+      models want anyway.
+    - ``group(columns: ["_field"])`` merges the measurements of one bucket:
+      the measurement is the device's display name, so a renamed device has
+      two of them, and they must land in the same bins.
+    - ``createEmpty: true`` with ``timeSrc: "_stop"``: one row per window,
+      null where the window was empty, labelled at its end. The value at
+      ``t`` therefore only holds observations from ``[t - every, t)``.
+    """
+    if fn not in ("mean", "last"):
+        raise ValueError(f"fn must be mean or last, not {fn!r}")
+    field_filter = " or ".join(f'r._field == "{f}"' for f in fields)
+    return (
+        f'from(bucket: "{bucket}")\n'
+        f'  |> range(start: {_flux_time(start)}, stop: {_flux_time(stop)})\n'
+        f'  |> filter(fn: (r) => {field_filter})\n'
+        f'  |> toFloat()\n'
+        f'  |> group(columns: ["_field"])\n'
+        f'  |> sort(columns: ["_time"])\n'
+        f'  |> aggregateWindow(every: {int(every_seconds)}s, fn: {fn}, '
+        f'createEmpty: true, timeSrc: "_stop")'
+    )
+
+
+def query_binned(client, org, bucket, fields, start, stop, every_seconds, fn="mean"):
+    """
+    Several fields of one bucket, binned on a regular grid.
+
+    Args:
+        start, stop: timezone-aware; both on the ``every_seconds`` grid
+            (aggregateWindow aligns its windows to the epoch).
+        fn (str): ``"mean"`` or ``"last"``.
+
+    Returns:
+        dict: ``{field: [(time, value_or_None), ...]}``, time being the end
+        of the window. Fields without any data come back as empty lists. The
+        caller (``app.models.source.InfluxSource``) puts this on the grid.
+
+    Raises:
+        Whatever the client raises: a model build must fail loudly rather
+        than build from a silently empty answer.
+    """
+    out = {f: [] for f in fields}
+    if not fields:
+        return out
+    query = binned_flux(bucket, fields, start, stop, every_seconds, fn)
+    tables = client.query_api().query(query, org=org)
+    for table in tables:
+        for record in table.records:
+            field = record.get_field()
+            if field in out:
+                out[field].append((record.get_time(), record.get_value()))
+    return out

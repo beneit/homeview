@@ -114,6 +114,29 @@ existing_buckets = [b.name for b in buckets_api.find_buckets().buckets]
 write_api = client.write_api(write_options=SYNCHRONOUS)
 
 
+# ---------- MODELS ----------
+# The Models tab's runtime (app/models/, designs/model-design.md). Jobs
+# (data set builds, training) run one at a time in a child process with its
+# own InfluxDB client; the runtime thread only hands them over. A lock file
+# keeps a second webservice from running a second runtime.
+from app.models.jobs import JobQueue
+from app.models.runtime import ModelRuntime
+from app.models.store import ModelStore
+
+MODELS_CONFIG = DASHBOARD_CONFIG.get("models") or {}
+MODEL_STORE = ModelStore(PROJECT_ROOT, DEVICE_CONFIG, TIMEZONE)
+MODEL_JOBS = JobQueue(MODEL_STORE, context={
+    "root": PROJECT_ROOT,
+    "devices": os.path.join(PROJECT_ROOT, "config", "devices.json"),
+    "dashboard": os.path.join(PROJECT_ROOT, "config", "dashboard.json"),
+    "timezone": TIMEZONE,
+    "source": {"kind": "influx"},
+}, niceness=MODELS_CONFIG.get("job_niceness", 10))
+MODEL_RUNTIME = ModelRuntime(MODEL_STORE, MODEL_JOBS)
+MODEL_RUNTIME.start()
+atexit.register(MODEL_RUNTIME.stop)
+
+
 # ---------- DEVICE INITIALIZATION ----------
 for node, cfg in DEVICE_CONFIG.items():
     # Ensure a bucket exists for each device. recorder.py creates them, so a
