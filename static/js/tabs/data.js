@@ -293,6 +293,10 @@ export async function mount(container) {
   function strip(st) {
     if (!st) return null;
     const box = h("div", { class: `strip${st.built ? "" : " unbuilt"}`, title: st.built ? "" : "not built yet" },
+      (st.gaps || []).map((gap) => h("div", {
+        class: "strip-gap", title: gap.title,
+        style: { left: `${gap.from * 100}%`, width: `${Math.max((gap.to - gap.from) * 100, 0.15)}%` },
+      })),
       st.segments.map((seg) => h("div", {
         class: "strip-seg", title: seg.title,
         style: { left: `${seg.from * 100}%`, width: `${Math.max((seg.to - seg.from) * 100, 0.15)}%` },

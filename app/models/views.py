@@ -342,6 +342,53 @@ def _fraction(ts, start, length):
     return round(min(1.0, max(0.0, (ts - start).total_seconds() / length)), 5)
 
 
+def _gaps_between(cfg, pieces):
+    """
+    Gaps for a build from before build.json listed them: the stretches
+    between the pieces and the edges of the range, without their causes.
+    """
+    bounds = []
+    for p in pieces:
+        try:
+            bounds.append((schema.parse_time(p["start"]), schema.parse_time(p["end"])))
+        except (KeyError, ValueError):
+            continue
+    bounds.sort()
+    edges = [schema.parse_time(cfg["start"])]
+    for a, b in bounds:
+        edges += [a, b]
+    edges.append(schema.parse_time(cfg["end"]))
+    out = []
+    for first, last in zip(edges[::2], edges[1::2]):
+        seconds = int((last - first).total_seconds())
+        if seconds > 0:
+            out.append({"start": first.isoformat(), "end": last.isoformat(),
+                        "length": schema.human_duration(seconds)})
+    return out
+
+
+def _gap_title(store, cfg, gap):
+    """A gap's hover text: when, how long, and what caused it."""
+    tz = store.tz
+    lines = [f"gap: {when(gap['start'], tz)} – {when(gap['end'], tz)} · {gap.get('length', '')}"]
+    causes = gap.get("causes")
+    if causes is None:
+        lines.append("rebuild to see which channels caused it")
+    else:
+        labels = {schema.channel_key(c): channel_label(store, c.get("node"), c.get("field"))
+                  for c in cfg.get("channels") or () if isinstance(c, dict) and c.get("node")}
+        if gap.get("excluded"):
+            lines.append("excluded" + ("" if gap["excluded"] >= 1 else
+                                       f" for {gap['excluded'] * 100:.0f} % of it"))
+        for c in causes[:6]:
+            share = c.get("share") or 0
+            lines.append(f"{labels.get(c['key'], c['key'])}: "
+                         + ("missing throughout" if share >= 1 else f"missing for {share * 100:.0f} % of it"))
+        if len(causes) > 6:
+            lines.append(f"and {len(causes) - 6} more channel{'' if len(causes) == 7 else 's'}")
+    return "\n".join(lines)
+
+
 def coverage_strip(store, cfg, info, diagnosis=None):
     """
     The coverage strip: segments and exclusions as ``from``/``to`` fractions
@@ -362,11 +409,14 @@ def coverage_strip(store, cfg, info, diagnosis=None):
     if info is not None:
         kept_list = info.get("segments") or ()
         short_list = info.get("short_pieces") or ()
+        gap_list = info.get("gaps")
     elif diagnosis is not None:
         kept_list = [p for p in diagnosis.get("pieces") or () if not p.get("short")]
         short_list = [p for p in diagnosis.get("pieces") or () if p.get("short")]
+        gap_list = diagnosis.get("gaps")
     else:
         kept_list = short_list = ()
+        gap_list = []
     for seg in kept_list:
         try:
             a, b = schema.parse_time(seg["start"]), schema.parse_time(seg["end"])
@@ -384,6 +434,12 @@ def coverage_strip(store, cfg, info, diagnosis=None):
         short.append({"from": _fraction(a, start, length), "to": _fraction(b, start, length),
                       "title": f"too short: {when(seg['start'], tz)} – {when(seg['end'], tz)} · "
                                f"{seg.get('length', '')}"})
+    if gap_list is None:
+        gap_list = _gaps_between(cfg, list(kept_list) + list(short_list))
+    gaps = [{"from": _fraction(schema.parse_time(g["start"]), start, length),
+             "to": _fraction(schema.parse_time(g["end"]), start, length),
+             "title": _gap_title(store, cfg, g)}
+            for g in gap_list if g.get("start") and g.get("end")]
     exclusions = []
     for ex in cfg.get("exclusions") or ():
         try:
@@ -409,6 +465,7 @@ def coverage_strip(store, cfg, info, diagnosis=None):
         "built": info is not None or diagnosis is not None,
         "segments": segments,
         "short": short,
+        "gaps": gaps,
         "exclusions": exclusions,
         "split": split,
         "start": when(cfg["start"], tz, with_time=False),

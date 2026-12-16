@@ -227,6 +227,8 @@ dl.facts dd { margin: 0; }
 .version-chip.state-built .chip-state { color: var(--green); }
 .version-chip.state-building .chip-state, .version-chip.state-queued .chip-state { color: var(--amber); }
 .version-chip.state-failed .chip-state { color: var(--red); }
+/* The selected version: clicking it again does nothing, so no hand. */
+.btn.version-chip.active { cursor: default; }
 .version-chip.superseded { text-decoration: line-through; text-decoration-color: #555; }
 
 .badge {
@@ -257,6 +259,8 @@ table.grid.compact tbody tr { cursor: default; }
 .strip-box { margin: 14px 0 6px; }
 .strip { position: relative; height: 22px; background: #3a2222; border-radius: 4px; overflow: hidden; }
 .strip-seg { position: absolute; top: 0; bottom: 0; background: var(--green-dim); }
+.strip-gap { position: absolute; top: 0; bottom: 0; }
+.strip-gap:hover { background: #5a2f2d; }
 .strip-ex {
   position: absolute; top: 0; bottom: 0; opacity: 0.85;
   background: repeating-linear-gradient(135deg, #8a5a2e 0 4px, transparent 4px 8px);

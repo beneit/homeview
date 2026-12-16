@@ -346,6 +346,38 @@ def _longest_gap(mask, labels, freq):
 MAX_PIECES = 1000      # stretches listed in a diagnosis (the longest ones)
 
 
+def _gaps(usable, invalid, keys, excluded, labels, freq, tz):
+    """
+    The stretches between the usable ones (the longest ``MAX_PIECES``, in
+    time order), each with its causes.
+
+    A gap runs from the last usable point before it to the first one after
+    it (or the edge of the range), so it meets the segments on either side.
+    ``causes``: the channels that were invalid in it, with the share of the
+    gap they were invalid for, most first; ``excluded``: the share an
+    exclusion covers.
+    """
+    n = len(labels)
+    runs = _runs(~np.asarray(usable, dtype=bool))
+    runs = sorted(sorted(runs, key=lambda r: r[1] - r[0], reverse=True)[:MAX_PIECES])
+    out = []
+    for a, b in runs:
+        width = b - a + 1
+        first, last = labels[max(a - 1, 0)], labels[min(b + 1, n - 1)]
+        causes = []
+        for i, key in enumerate(keys):
+            bad = int(invalid[i, a:b + 1].sum())
+            if bad:
+                causes.append({"key": key, "share": round(bad / width, 3)})
+        causes.sort(key=lambda c: c["share"], reverse=True)
+        seconds = int((last - first).total_seconds())
+        out.append({"start": format_time(first, tz), "end": format_time(last, tz),
+                    "length": human_duration(seconds), "seconds": seconds,
+                    "causes": causes,
+                    "excluded": round(float(np.asarray(excluded[a:b + 1]).mean()), 3)})
+    return out
+
+
 def diagnose(cfg, labels, raw, result, tz=schema.DEFAULT_TZ):
     """
     What the data looks like, channel by channel: the part of a build that
@@ -363,8 +395,9 @@ def diagnose(cfg, labels, raw, result, tz=schema.DEFAULT_TZ):
       the first channel to look at when segments are too short.
 
     Returns:
-        dict: ``channels``, ``grid`` (whole-grid summary) and ``pieces``:
-        every stretch where all channels are valid, kept or too short.
+        dict: ``channels``, ``grid`` (whole-grid summary), ``pieces``:
+        every stretch where all channels are valid, kept or too short, and
+        ``gaps``: every stretch between them, with what caused it.
     """
     d = schema.durations(cfg)
     freq = d["frequency"]
@@ -398,6 +431,7 @@ def diagnose(cfg, labels, raw, result, tz=schema.DEFAULT_TZ):
     longest = pieces[0] if pieces else None
     return {
         "channels": channels,
+        "gaps": _gaps(result["usable"], invalid, keys, excluded, labels, freq, tz),
         "grid": {
             "points": n,
             "usable": round(float(np.asarray(result["usable"]).mean()) if n else 0.0, 4),
@@ -479,6 +513,7 @@ def assemble(cfg, labels, raw, tz=schema.DEFAULT_TZ):
         "dropped_segments": {"count": result["dropped"][0], "points": result["dropped"][1],
                              "shorter_than": human_duration(d["max_lag"] + d["min_horizon"])},
         "short_pieces": [p for p in report["pieces"] if p["short"]],
+        "gaps": report["gaps"],
         "split": {
             "samples": len(all_times),
             "train_samples": len(train), "test_samples": len(test),

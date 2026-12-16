@@ -45,9 +45,8 @@ const EXPLAIN = {
     "of the data set's, so every model in the table predicts the same cells.",
   every: "How often the model predicts, once it is active. It must divide 24 h and be a " +
     "multiple of the data set's frequency; models with the same `every` run together.",
-  copy: "Copies the type, parameters, target mode, options and `every` of any model, also " +
-    "from another data set. Never its inputs: those come from this data set (all of them, " +
-    "to start with).",
+  copy: "Copies the type, parameters, target mode, options and `every` of another model. " +
+    "Except its inputs: those default from this data set.",
 };
 
 /* ------------------------------------------------------------------ *
@@ -303,12 +302,12 @@ export async function openModelForm(slot, { mode, dataset = null, from = null, c
     h("div", { class: "heading" }, heading,
       ui.info(mode === "edit"
         ? "Changing the type, parameters, target mode, inputs or options marks a trained model " +
-          "“changed since training”: retrain it to apply them. The name and `every` change nothing that is fitted."
+          "“changed since training”: retrain it to apply them. The name and `every` can be edited carefree."
         : "A model learns from the training part of this data set and is scored on its test part, " +
           "the same samples for every model here.")),
     top,
     copyRow,
-    labelled("name", input("name", { cls: "wide", placeholder: "what this model is, e.g. Living room GBM" })),
+    labelled("name", input("name", { cls: "wide", placeholder: "what this model is, e.g. Storage room GBM" })),
     board.slot("name"),
     labelled(explained("type", EXPLAIN.type), choice("model", typeChoices)),
     board.slot("model"),

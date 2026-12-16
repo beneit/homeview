@@ -68,9 +68,48 @@ MQTT_BASE_TOPIC = DASHBOARD_CONFIG.get("mqtt", {}).get("base_topic", "zigbee2mqt
 # Monitoring
 QUEUE_SIZE_WARNING_THRESHOLD = 50
 QUEUE_SIZE_CHECK_INTERVAL = 30  # seconds
+HEALTH_LOG_INTERVAL = 3600      # seconds between health reports while all is well
+HEALTH_CHECK_INTERVAL = 300     # seconds between checks; a problem is reported at the next one
+SLOW_WRITE_SEC = 2.0
 
 
-async def influx_writer_task(data_queue, influx_client, world=None):
+class WriterStats:
+    """
+    What the writer task did, counted twice: since the last health report
+    (for its totals) and since the last check (to tell whether something
+    is wrong right now).
+    """
+
+    def __init__(self):
+        self.writes = 0
+        self.per_node = {}
+        self.recent_writes = 0
+        self.recent_slow = 0
+        self.recent_errors = 0
+
+    def wrote(self, node, duration):
+        self.writes += 1
+        self.per_node[node] = self.per_node.get(node, 0) + 1
+        self.recent_writes += 1
+        if duration > SLOW_WRITE_SEC:
+            self.recent_slow += 1
+
+    def failed(self):
+        self.recent_errors += 1
+
+    def take_recent(self):
+        recent = (self.recent_writes, self.recent_slow, self.recent_errors)
+        self.recent_writes = self.recent_slow = self.recent_errors = 0
+        return recent
+
+    def take_report(self):
+        report = (self.writes, ", ".join(f"{node}: {count}" for node, count in self.per_node.items()))
+        self.writes = 0
+        self.per_node = {}
+        return report
+
+
+async def influx_writer_task(data_queue, influx_client, world=None, stats=None):
     """
     Pulls records from the queue, updates the world state and writes to InfluxDB.
 
@@ -84,9 +123,7 @@ async def influx_writer_task(data_queue, influx_client, world=None):
     covers every transport at once. The cost is that a long InfluxDB backlog
     also delays it, which the engine warns about by watching the queue depth.
     """
-    write_count = 0
-    write_count_per_node = {}
-    last_log_time = time.time()
+    stats = stats if stats is not None else WriterStats()
     while True:
         node, data, persist = await data_queue.get()
         try:
@@ -101,22 +138,13 @@ async def influx_writer_task(data_queue, influx_client, world=None):
             write_start = time.time()
             await asyncio.to_thread(write_to_influx, influx_client, INFLUX_ORG, cfg["bucket"], cfg["name"], {}, data)
             write_duration = time.time() - write_start
-            write_count += 1
-            write_count_per_node[node] = write_count_per_node.get(node, 0) + 1
+            stats.wrote(node, write_duration)
 
             # Log slow writes
-            if write_duration > 2.0:
+            if write_duration > SLOW_WRITE_SEC:
                 logging.warning(f"Slow InfluxDB write detected: {write_duration: .2f}s for {node}")
-
-            # Periodic health log
-            if time.time() - last_log_time > 300:  # Every 5 minutes
-                node_stats = ", ".join([f"{node}: {count}" for node, count in write_count_per_node.items()])
-                logging.info(f"Writer task healthy: {write_count} total writes, queue size: {data_queue.qsize()}")
-                logging.info(f"Writes per node - {node_stats}")
-                last_log_time = time.time()
-                write_count = 0
-                write_count_per_node.clear()
         except Exception as e:
+            stats.failed()
             logging.error(f"Error while handling data: {data} from {node}: {e}")
         finally:
             data_queue.task_done()
@@ -134,6 +162,49 @@ async def queue_monitor_task(data_queue):
                             f"have issues.")
         elif queue_size > 10:
             logging.info(f"Queue size: {queue_size} (normal backlog)")
+
+
+async def health_log_task(data_queue, stats):
+    """
+    The writer's health in the log: hourly while all is well, every
+    HEALTH_CHECK_INTERVAL while something is wrong (failed or slow writes,
+    no writes at all, a long queue), and once more when it is over.
+    """
+    last_report = time.time()
+    troubled = False
+    while True:
+        await asyncio.sleep(HEALTH_CHECK_INTERVAL)
+        writes, slow, errors = stats.take_recent()
+        queue_size = data_queue.qsize()
+        problems = []
+        if errors:
+            problems.append(f"{errors} failed write{'' if errors == 1 else 's'}")
+        if slow:
+            problems.append(f"{slow} slow write{'' if slow == 1 else 's'} (> {SLOW_WRITE_SEC:g}s)")
+        if not writes:
+            problems.append("no writes at all")
+        if queue_size > QUEUE_SIZE_WARNING_THRESHOLD:
+            problems.append(f"queue size {queue_size}")
+        minutes = HEALTH_CHECK_INTERVAL // 60
+
+        if problems:
+            total, node_stats = stats.take_report()
+            logging.warning(f"Writer task unhealthy in the last {minutes} min: {'; '.join(problems)}. "
+                            f"{total} writes since the last report, queue size: {queue_size}")
+            if node_stats:
+                logging.warning(f"Writes per node - {node_stats}")
+            last_report = time.time()
+            troubled = True
+        elif troubled or time.time() - last_report >= HEALTH_LOG_INTERVAL - 1:
+            total, node_stats = stats.take_report()
+            again = " again" if troubled else ""
+            span = round((time.time() - last_report) / 60)
+            logging.info(f"Writer task healthy{again}: {total} writes in the last {span} min, "
+                         f"queue size: {queue_size}")
+            if node_stats:
+                logging.info(f"Writes per node - {node_stats}")
+            last_report = time.time()
+            troubled = False
 
 
 def handle_zigbee_availability(node, online):
@@ -184,9 +255,11 @@ async def main():
     world = WorldState(DEVICE_CONFIG, zigbee_client=zigbee_client, timezone=TIMEZONE)
 
     # Start the central writer consumer task
-    writer_task = asyncio.create_task(influx_writer_task(data_queue, client, world))
-    # Start the queue monitoring task
+    writer_stats = WriterStats()
+    writer_task = asyncio.create_task(influx_writer_task(data_queue, client, world, writer_stats))
+    # Start the queue monitoring task and the health log
     monitor_task = asyncio.create_task(queue_monitor_task(data_queue))
+    health_task = asyncio.create_task(health_log_task(data_queue, writer_stats))
 
     # Connect to Zigbee2MQTT, start the polling loops and the BLE scanner.
     device_tasks = await devices.start()
@@ -209,7 +282,7 @@ async def main():
     # asyncio only holds weak references to tasks, so a task whose only
     # reference goes out of scope can be garbage-collected mid-run. Keeping
     # them in one list is both the fix and the inventory of what is running.
-    background_tasks = [writer_task, monitor_task, automation_task, *device_tasks]
+    background_tasks = [writer_task, monitor_task, health_task, automation_task, *device_tasks]
     logging.info(f"Background tasks running: {len(background_tasks)}")
 
     # Run until one of them ends (the writer never does; the BLE scanner only
