@@ -35,9 +35,9 @@ export async function mount(container) {
   const list = h("div");
   const feedback = h("div", { class: "feedback" });
   container.append(
-    ui.sectionHead("💡 Modes", newButton),
-    ui.note("A group's devices are switched between its modes together. Set the lamps up, " +
-      "then save them as a mode. Remotes, automations and the floorplan can switch modes too."),
+    ui.sectionHead(["💡 Modes", ui.info("A group's devices are switched between its modes " +
+      "together. Set the lamps up, then save them as a mode. Remotes, automations and the " +
+      "floorplan can switch modes too.")], newButton),
     problems, editorSlot, list, feedback);
 
   let version = null;

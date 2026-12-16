@@ -242,8 +242,10 @@ export async function open(slot, automation, { onDone }) {
         ui.select(catalog.directions, t.direction, (v) => { t.direction = v; changed(); }),
         numberInput(t.value, (v) => { t.value = v; }),
         h("span", { class: "unit" }, f.unit || ""),
-        h("span", { class: "lbl", title: "Without a deadband a value sitting on the threshold re-fires on every tick" },
-          "deadband ±"),
+        h("span", { class: "lbl" }, "deadband ±", ui.info("After firing, the value must come back past " +
+          "the threshold by this much before another crossing counts (e.g. 0.5: above 24 fires, " +
+          "then it has to drop below 23.5 first). Without a deadband, a value hovering on the " +
+          "threshold fires again and again.")),
         numberInput(t.hysteresis, (v) => { t.hysteresis = v === null ? 0 : v; }, { min: 0, style: { width: "90px" } })));
     } else if (t.kind === "state_change") {
       const f = fieldByKey[keyOf(t.device, t.field)] || { options: [] };

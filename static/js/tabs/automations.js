@@ -36,9 +36,9 @@ export async function mount(container) {
   const feedback = h("div", { class: "feedback" });
 
   container.append(
-    ui.sectionHead("⚙ Automations", newButton),
-    ui.note("Triggers fire at a moment (a time, a sensor change); a condition must hold at " +
-      "that moment for the actions to run. Executed by recorder.py."),
+    ui.sectionHead(["⚙ Automations", ui.info("Triggers fire at a moment (a time, a sensor " +
+      "change); a condition must hold at that moment for the actions to run. Executed by " +
+      "recorder.py.")], newButton),
     engineBanner, problems, editorSlot, list, feedback);
 
   let version = null;

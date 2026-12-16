@@ -343,6 +343,76 @@ def _longest_gap(mask, labels, freq):
     return {"start": labels[a], "end": labels[b], "seconds": (b - a + 1) * freq}
 
 
+MAX_PIECES = 1000      # stretches listed in a diagnosis (the longest ones)
+
+
+def diagnose(cfg, labels, raw, result, tz=schema.DEFAULT_TZ):
+    """
+    What the data looks like, channel by channel: the part of a build that
+    says *why* segments are short or missing. Written into build.json, and
+    into diagnosis.json when a build fails for want of usable samples.
+
+    Per channel:
+
+    - ``coverage``: share of the grid where the channel is valid (it has
+      data, within its max_gap);
+    - ``gaps``: how many invalid stretches it has (each one ends a segment);
+    - ``longest_gap``;
+    - ``alone``: share of the grid where this channel is the *only* invalid
+      one, outside exclusions. That much time is lost because of it alone:
+      the first channel to look at when segments are too short.
+
+    Returns:
+        dict: ``channels``, ``grid`` (whole-grid summary) and ``pieces``:
+        every stretch where all channels are valid, kept or too short.
+    """
+    d = schema.durations(cfg)
+    freq = d["frequency"]
+    n = len(labels)
+    excluded, _ = exclusion_masks(cfg, labels)
+    keys = [schema.channel_key(ch) for ch in cfg["channels"]]
+    invalid = np.array([~np.asarray(result["valid"][k], dtype=bool) for k in keys]) \
+        if keys else np.zeros((0, n), dtype=bool)
+    n_invalid = invalid.sum(axis=0) if keys else np.zeros(n, dtype=int)
+    channels = {}
+    for i, key in enumerate(keys):
+        valid = np.asarray(result["valid"][key], dtype=bool)
+        gap = _longest_gap(valid, labels, freq)
+        observed = ~np.isnan(raw[key])
+        alone = invalid[i] & (n_invalid == 1) & ~excluded
+        channels[key] = {
+            "coverage": round(float(valid.mean()) if n else 0.0, 4),
+            "observed_bins": int(observed.sum()),
+            "first": format_time(labels[int(np.argmax(observed))], tz) if observed.any() else None,
+            "last": format_time(labels[n - 1 - int(np.argmax(observed[::-1]))], tz)
+            if observed.any() else None,
+            "gaps": len(_runs(~valid)),
+            "alone": round(float(alone.mean()) if n else 0.0, 4),
+            "longest_gap": None if gap is None else {
+                "start": format_time(gap["start"], tz), "end": format_time(gap["end"], tz),
+                "duration": human_duration(gap["seconds"]), "seconds": gap["seconds"]},
+        }
+    runs = _runs(result["usable"])
+    kept = set(result["segments"])
+    pieces = sorted(runs, key=lambda r: r[1] - r[0], reverse=True)[:MAX_PIECES]
+    longest = pieces[0] if pieces else None
+    return {
+        "channels": channels,
+        "grid": {
+            "points": n,
+            "usable": round(float(np.asarray(result["usable"]).mean()) if n else 0.0, 4),
+            "pieces": len(runs),
+            "kept": len(kept),
+            "longest_piece": None if longest is None
+            else human_duration((longest[1] - longest[0]) * freq),
+            "needed": human_duration(d["max_lag"] + d["min_horizon"]),
+        },
+        "pieces": [{"start": format_time(labels[a], tz), "end": format_time(labels[b], tz),
+                    "length": human_duration((b - a) * freq), "short": (a, b) not in kept}
+                   for a, b in sorted(pieces)],
+    }
+
+
 def assemble(cfg, labels, raw, tz=schema.DEFAULT_TZ):
     """
     Process, split and scale. No I/O; the --report sweep and the tests use it.
@@ -371,21 +441,15 @@ def assemble(cfg, labels, raw, tz=schema.DEFAULT_TZ):
     segments_df.index.name = "time"
 
     all_times = per_seg_times[0].append(per_seg_times[1:]) if per_seg_times else []
-    parts_split = split(all_times, cfg)
+    report = diagnose(cfg, labels, raw, result, tz)
+    try:
+        parts_split = split(all_times, cfg)
+    except BuildError as e:
+        # Keep what was found, so the tab can show which channel is to blame.
+        e.diagnosis = dict(report, error=str(e))
+        raise
     scaler = fit_scaler(segments_df, cfg, parts_split["train"])
-
-    channels = {}
-    for ch in cfg["channels"]:
-        key = schema.channel_key(ch)
-        valid = result["valid"][key]
-        gap = _longest_gap(valid, labels, freq)
-        channels[key] = {
-            "coverage": round(float(valid.mean()) if len(valid) else 0.0, 4),
-            "observed_bins": int((~np.isnan(raw[key])).sum()),
-            "longest_gap": None if gap is None else {
-                "start": format_time(gap["start"], tz), "end": format_time(gap["end"], tz),
-                "duration": human_duration(gap["seconds"]), "seconds": gap["seconds"]},
-        }
+    channels = report["channels"]
     train, test = parts_split["train"], parts_split["test"]
     seg_end = {}
     for (a, b) in result["segments"]:
@@ -414,6 +478,7 @@ def assemble(cfg, labels, raw, tz=schema.DEFAULT_TZ):
         "segments": seg_list,
         "dropped_segments": {"count": result["dropped"][0], "points": result["dropped"][1],
                              "shorter_than": human_duration(d["max_lag"] + d["min_horizon"])},
+        "short_pieces": [p for p in report["pieces"] if p["short"]],
         "split": {
             "samples": len(all_times),
             "train_samples": len(train), "test_samples": len(test),
@@ -499,10 +564,16 @@ def build(store, ds_id, source, *, progress=None, now=None):
     progress(0.0, "querying")
     labels, raw = query_channels(source, cfg, start, end, progress)
     progress(0.6, "building segments")
+    diagnosis_path = os.path.join(store.dataset_dir(ds_id), "diagnosis.json")
     try:
         segments_df, info = assemble(cfg, labels, raw, store.tz)
-    except BuildError:
+    except BuildError as e:
+        if getattr(e, "diagnosis", None):
+            write_json(diagnosis_path, dict(e.diagnosis, failed_at=format_time(now, store.tz),
+                                            data_hash=schema.data_hash(cfg)))
         raise
+    if os.path.exists(diagnosis_path):
+        os.remove(diagnosis_path)
     progress(0.9, "writing")
     name = write_segments(store.dataset_dir(ds_id), segments_df)
     info = dict({"dataset": ds_id, "built_at": format_time(now, store.tz),

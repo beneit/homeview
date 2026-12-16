@@ -31,6 +31,15 @@ const EXPLAIN = {
     "A new data set initializes with every exclusion that " +
     "overlaps its time range and concerns its sensors, and keeps its own copy. Exclusions " +
     "added or changed later are flagged on the data sets they would affect.",
+  channels: "What the data looked like when the data set was built (or when its last build " +
+    "failed).\n\n" +
+    "Coverage: the share of the time range where the channel is valid: it has data, with " +
+    "no silence longer than its max gap.\n" +
+    "Gaps: how many times it went invalid. Every gap ends a segment.\n" +
+    "Missing alone: the share of the range where this channel is the only one without " +
+    "data. That time is lost because of it alone, so it is the first column to look at " +
+    "when segments are short or missing.\n" +
+    "Longest gap: its longest invalid stretch.",
   datasets: "A data set is a frozen selection of sensor history: which sensors, which " +
     "time range, resampled to a grid and cut into gap-free segments. Models learn from it " +
     "and are scored on its test part.\n\nOnce built it never changes. Changing it makes " +
@@ -340,6 +349,10 @@ export async function mount(container) {
         class: "strip-seg", title: seg.title,
         style: { left: `${seg.from * 100}%`, width: `${Math.max((seg.to - seg.from) * 100, 0.15)}%` },
       })),
+      (st.short || []).map((seg) => h("div", {
+        class: "strip-short", title: seg.title,
+        style: { left: `${seg.from * 100}%`, width: `${Math.max((seg.to - seg.from) * 100, 0.15)}%` },
+      })),
       st.exclusions.map((ex) => h("div", {
         class: "strip-ex", title: ex.title,
         style: { left: `${ex.from * 100}%`, width: `${Math.max((ex.to - ex.from) * 100, 0.15)}%` },
@@ -351,6 +364,7 @@ export async function mount(container) {
       h("div", { class: "strip-axis" }, h("span", null, st.start), h("span", null, st.end)),
       h("div", { class: "strip-legend" },
         st.built ? [h("span", { class: "key seg" }), "segments ",
+          (st.short || []).length ? [h("span", { class: "key short" }), "too short "] : null,
           h("span", { class: "key gap" }), "gaps "] : "not built yet — ",
         h("span", { class: "key ex" }), "exclusions",
         st.split ? [" ", h("span", { class: "key split" }), "start of the test part"] : null));
@@ -358,12 +372,13 @@ export async function mount(container) {
 
   function channelTable(rows) {
     return h("table", { class: "grid compact" },
-      h("thead", null, h("tr", null, ["Channel", "Role", "Fill", "Max gap", "Scaled", "Coverage", "Longest gap"]
-        .map((t) => h("th", null, t)))),
+      h("thead", null, h("tr", null, ["Channel", "Role", "Fill", "Max gap", "Scaled", "Coverage", "Gaps",
+        "Missing alone", "Longest gap"].map((t) => h("th", null, t)))),
       h("tbody", null, rows.map((r) => h("tr", null,
         h("td", null, r.label, r.unit ? h("span", { class: "unit" }, ` ${r.unit}`) : null),
         h("td", null, r.role), h("td", null, r.fill), h("td", null, r.max_gap), h("td", null, r.scale),
-        h("td", null, r.coverage || "—"), h("td", null, r.longest_gap || "—")))));
+        h("td", null, r.coverage || "—"), h("td", null, r.gaps || "—"), h("td", null, r.alone || "—"),
+        h("td", null, r.longest_gap || "—")))));
   }
 
   function badge(text, kind = "") {
@@ -481,7 +496,7 @@ export async function mount(container) {
     if (d.errors.length) {
       parts.push(h("div", { class: "banner error" }, ["The config has errors:", ...d.errors].join("\n")));
     }
-    if (d.last_job && (d.last_job.state === "failed" || d.last_job.state === "interrupted")) {
+    if (!d.attempt && d.last_job && (d.last_job.state === "failed" || d.last_job.state === "interrupted")) {
       parts.push(h("div", { class: "notice error" },
         `${d.last_job.label} ${d.last_job.state} (${d.last_job.finished || d.last_job.created}): ` +
         `${d.last_job.error || ""}`));
@@ -496,6 +511,12 @@ export async function mount(container) {
     parts.push(editedBox(d));
     parts.push(actionsRow(d));
     parts.push(strip(d.strip));
+    if (d.attempt) {
+      parts.push(h("div", { class: "notice error" },
+        h("div", null, "The last build failed. This is what it found in the data:"),
+        d.attempt.culprits.map((c) => h("div", null, `→ ${c}`)),
+        facts(d.attempt.facts)));
+    }
     if (d.build && d.build.warnings.length) {
       parts.push(h("div", { class: "notice warn" }, d.build.warnings.map((w) => h("div", null, `⚠ ${w}`))));
     }
@@ -503,7 +524,7 @@ export async function mount(container) {
       h("div", null, h("div", { class: "part" }, "Configuration"), facts(d.facts)),
       h("div", null, h("div", { class: "part" }, "Build"),
         d.build ? facts(d.build.facts) : h("div", { class: "empty section-note" }, "Not built yet."))));
-    parts.push(h("div", { class: "part" }, "Channels"), channelTable(d.channels));
+    parts.push(h("div", { class: "part" }, "Channels", ui.info(EXPLAIN.channels)), channelTable(d.channels));
     parts.push(h("div", { class: "part" }, "Exclusions in this data set"),
       d.exclusions.length
         ? h("ul", { class: "plain" }, d.exclusions.map((ex) => h("li", null, ex.span,

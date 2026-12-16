@@ -301,6 +301,17 @@ class ModelStore:
             raise StoreError({"": f"no data set {ds_id!r}"})
         return cfg
 
+    def diagnosis(self, ds_id):
+        """
+        diagnosis.json: what the last failed build found in the data (per
+        channel coverage, gaps, the stretches that were too short), or None.
+        A successful build deletes it.
+        """
+        try:
+            return read_json(os.path.join(self.dataset_dir(ds_id), "diagnosis.json"))
+        except json.JSONDecodeError:
+            return None
+
     def build_info(self, ds_id):
         """build.json, or None."""
         try:

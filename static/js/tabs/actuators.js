@@ -29,9 +29,9 @@ export async function mount(container, app) {
   const list = h("div");
   const remotesBox = h("div");
   const remotesSection = h("div", { hidden: true },
-    h("h4", { style: { marginTop: "2em", marginBottom: "0.5em", color: "#aaa" } }, "Remotes"),
-    ui.note("Read-only. Button mappings live on each remote's \"actions\" block in devices.json " +
-      "and are executed by recorder.py."),
+    h("h4", { style: { marginTop: "2em", marginBottom: "0.5em", color: "#aaa" } }, "Remotes",
+      ui.info("Read-only. Button mappings live on each remote's \"actions\" block in devices.json " +
+        "and are executed by recorder.py.")),
     remotesBox);
   const automationsBox = h("div");
   const modesBox = h("div", { style: { marginBottom: "1em" } });

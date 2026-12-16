@@ -1277,6 +1277,31 @@ def test_api_routes():
               client.post(f"/api/models/jobs/{next(j for j in board if j['state'] == 'queued')['id']}"
                           f"/dismiss").status_code == 400)
 
+        # -- a failed build leaves a diagnosis ------------------------------ #
+        holes = [("ble_out", T0 + pd.Timedelta(minutes=40 * k + 30), T0 + pd.Timedelta(minutes=40 * k + 40))
+                 for k in range(10 * 36)]
+        flaky = synthetic(days=10, gaps=holes)
+        bad = store.create_dataset(base_draft(name="Flaky outside", channels=[
+            {"node": "ble_in", "field": "Temperature", "role": "both"},
+            {"node": "ble_out", "field": "Temperature", "role": "input", "max_gap": "5min"}]), None)
+        e = raises(lambda: build(store, bad["id"], FileSource(flaky), now="2026-12-01T00:00:00Z"),
+                   BuildError)
+        diag = store.diagnosis(bad["id"])
+        check("a build without usable samples fails, but leaves a diagnosis",
+              e is not None and diag and diag["channels"]["ble_out.Temperature"]["gaps"] > 300, diag and diag["grid"])
+        d = client.get(f"/api/models/datasets/{bad['id']}").get_json()
+        check("... the detail names the culprit and fills the channel table",
+              d["attempt"] and "Outside · Temperature alone is missing" in d["attempt"]["culprits"][0]
+              and d["channels"][1]["gaps"] and d["channels"][1]["alone"]
+              and d["channels"][0]["gaps"] == "0", d.get("attempt"))
+        check("... and the strip shows the stretches that were too short",
+              d["strip"]["built"] and len(d["strip"]["short"]) > 100 and not d["strip"]["segments"])
+        build(store, bad["id"], FileSource(synthetic(days=10)), now="2026-12-01T00:00:00Z")
+        d = client.get(f"/api/models/datasets/{bad['id']}").get_json()
+        check("a successful build removes the diagnosis; its table has the same columns",
+              store.diagnosis(bad["id"]) is None and d["attempt"] is None
+              and d["channels"][1]["gaps"] is not None and d["channels"][1]["alone"] == "0.0 %", d["channels"])
+
         # -- unfinished drafts, order, unit groups -------------------------- #
         half = {"name": "Half done", "horizons": ["15min"],
                 "channels": [{"node": "ble_in", "field": "Temperature", "role": "input"}]}

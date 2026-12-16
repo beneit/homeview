@@ -304,3 +304,7 @@ button.info:hover, button.info[aria-expanded="true"] { border-color: #aaa; color
 .model-form .lbl { min-width: 110px; white-space: nowrap; }
 .model-form > .field-msg { margin-left: 120px; }
 .model-form .channel-row.new .search-input { border-style: dashed; }
+.strip-short { position: absolute; top: 0; bottom: 0; background: #8a6d2e; }
+.strip-legend .key.short { background: #8a6d2e; }
+.notice dl.facts { margin-top: 8px; font-size: 0.95em; }
+.notice dl.facts dd { color: var(--text); }

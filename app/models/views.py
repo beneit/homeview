@@ -314,10 +314,13 @@ def _fraction(ts, start, length):
     return round(min(1.0, max(0.0, (ts - start).total_seconds() / length)), 5)
 
 
-def coverage_strip(store, cfg, info):
+def coverage_strip(store, cfg, info, diagnosis=None):
     """
     The coverage strip: segments and exclusions as ``from``/``to`` fractions
     of the data set's time range, ready to be drawn as positioned boxes.
+    ``short``: stretches where every channel had data, but too briefly to
+    make a segment. With a ``diagnosis`` (a failed build) and no build, the
+    stretches come from the diagnosis.
     """
     try:
         start, end = schema.parse_time(cfg["start"]), schema.parse_time(cfg["end"])
@@ -327,15 +330,32 @@ def coverage_strip(store, cfg, info):
     if length <= 0:
         return None
     tz = store.tz
-    segments = []
-    for seg in (info or {}).get("segments") or ():
+    segments, short = [], []
+    if info is not None:
+        kept_list = info.get("segments") or ()
+        short_list = info.get("short_pieces") or ()
+    elif diagnosis is not None:
+        kept_list = [p for p in diagnosis.get("pieces") or () if not p.get("short")]
+        short_list = [p for p in diagnosis.get("pieces") or () if p.get("short")]
+    else:
+        kept_list = short_list = ()
+    for seg in kept_list:
         try:
             a, b = schema.parse_time(seg["start"]), schema.parse_time(seg["end"])
         except (KeyError, ValueError):
             continue
         segments.append({"from": _fraction(a, start, length), "to": _fraction(b, start, length),
                          "title": f"{when(seg['start'], tz)} – {when(seg['end'], tz)} · "
-                                  f"{seg.get('length', '')} · {seg.get('samples', 0)} samples"})
+                                  f"{seg.get('length', '')}"
+                                  + (f" · {seg['samples']} samples" if "samples" in seg else "")})
+    for seg in short_list:
+        try:
+            a, b = schema.parse_time(seg["start"]), schema.parse_time(seg["end"])
+        except (KeyError, ValueError):
+            continue
+        short.append({"from": _fraction(a, start, length), "to": _fraction(b, start, length),
+                      "title": f"too short: {when(seg['start'], tz)} – {when(seg['end'], tz)} · "
+                               f"{seg.get('length', '')}"})
     exclusions = []
     for ex in cfg.get("exclusions") or ():
         try:
@@ -358,8 +378,9 @@ def coverage_strip(store, cfg, info):
     except (KeyError, ValueError, TypeError):
         split = None
     return {
-        "built": info is not None,
+        "built": info is not None or diagnosis is not None,
         "segments": segments,
+        "short": short,
         "exclusions": exclusions,
         "split": split,
         "start": when(cfg["start"], tz, with_time=False),
@@ -395,7 +416,12 @@ def _config_facts(store, cfg):
     return facts
 
 
+def _pct(x):
+    return None if x is None else f"{x * 100:.1f} %"
+
+
 def _channel_rows(store, cfg, info):
+    """The channel table; ``info`` is build.json or diagnosis.json (or None)."""
     coverage = (info or {}).get("channels") or {}
     rows = []
     for ch in cfg.get("channels") or ():
@@ -412,12 +438,53 @@ def _channel_rows(store, cfg, info):
             "fill": ch.get("fill"),
             "max_gap": ch.get("max_gap"),
             "scale": "yes" if ch.get("scale") else "no",
-            "coverage": (f"{cov['coverage'] * 100:.1f} %" if cov.get("coverage") is not None
-                         else None),
-            "longest_gap": (f"{gap['duration']} from {when(gap['start'], store.tz)}"
+            "coverage": _pct(cov.get("coverage")),
+            "gaps": None if "gaps" not in cov else f"{cov['gaps']:,}",
+            "alone": _pct(cov.get("alone")),
+            "longest_gap": ("no data in the range" if cov.get("observed_bins") == 0
+                            else f"{gap['duration']} from {when(gap['start'], store.tz)}"
                             if gap else None),
         })
     return rows
+
+
+def _attempt(store, cfg, diag):
+    """
+    A failed build's diagnosis, for reading: what was found, and which
+    channels to look at first.
+    """
+    grid = diag.get("grid") or {}
+    facts = [
+        ["Attempted", when(diag.get("failed_at"), store.tz)],
+        ["Error", diag.get("error") or "—"],
+        ["All channels valid", f"{_pct(grid.get('usable') or 0)} of the range, in "
+                               f"{grid.get('pieces', 0):,} stretch"
+                               f"{'' if grid.get('pieces') == 1 else 'es'}"],
+        ["Longest stretch", f"{grid.get('longest_piece') or 'none'}; a segment needs at least "
+                            f"{grid.get('needed')} (longest lag + shortest horizon)"],
+    ]
+    culprits = []
+    channels = diag.get("channels") or {}
+    labels = {schema.channel_key(c): channel_label(store, c.get("node"), c.get("field"))
+              for c in cfg.get("channels") or () if isinstance(c, dict) and c.get("node")}
+    for key, c in channels.items():
+        if c.get("observed_bins") == 0:
+            culprits.append(f"{labels.get(key, key)} has no data at all in the time range: "
+                            f"check the sensor, or leave it out.")
+    ranked = sorted(((c.get("alone") or 0, key) for key, c in channels.items()
+                     if c.get("observed_bins")), reverse=True)
+    for alone, key in ranked[:3]:
+        if alone < 0.01:
+            break
+        c = channels[key]
+        culprits.append(f"{labels.get(key, key)} alone is missing for {_pct(alone)} of the range "
+                        f"({c.get('gaps', 0):,} gaps"
+                        + (f", longest {c['longest_gap']['duration']}" if c.get("longest_gap") else "")
+                        + "): raise its max gap, exclude those periods, or leave it out.")
+    if not culprits and (grid.get("usable") or 0) < 0.5:
+        culprits.append("No single channel stands out: several are missing at the same times. "
+                        "Compare their coverage and gaps below.")
+    return {"facts": facts, "culprits": culprits}
 
 
 def _build_facts(store, info, has_data):
@@ -513,6 +580,12 @@ def dataset_detail(store, ds_id, jobs=None):
         last_job = job_row(store, max(mine, key=lambda j: j.get("created") or ""))
 
     build_facts, warnings = _build_facts(store, info, has_data) if info else ([], [])
+    # A failed build left a diagnosis: shown while it is the latest attempt
+    # and the config is still the one it was made for.
+    diag = store.diagnosis(ds_id)
+    if diag and (diag.get("data_hash") != schema.data_hash(cfg)
+                 or (info and (info.get("built_at") or "") > (diag.get("failed_at") or ""))):
+        diag = None
     invalid = "the config has errors: fix them in the file, or edit the draft" \
         if not frozen else "the config has errors"
     running = "a job for this data set is queued or running"
@@ -556,14 +629,15 @@ def dataset_detail(store, ds_id, jobs=None):
         "edited_after_build": edited,
         "flags": store.exclusion_flags(cfg),
         "facts": _config_facts(store, cfg),
-        "channels": _channel_rows(store, cfg, info),
+        "channels": _channel_rows(store, cfg, info or diag),
         "exclusions": [dict(ex, span=span_text(ex.get("start"), ex.get("end"), store.tz),
                             applies_to=", ".join(node_name(store, n) for n in ex.get("nodes") or [])
                             or "all channels")
                        for ex in by_start([e for e in cfg.get("exclusions") or ()
                                            if isinstance(e, dict)])],
         "build": {"facts": build_facts, "warnings": warnings} if info else None,
-        "strip": coverage_strip(store, cfg, info),
+        "strip": coverage_strip(store, cfg, info, diag),
+        "attempt": _attempt(store, cfg, diag) if diag else None,
         "models": _model_rows(store, models),
         "parent": parent,
         "last_job": last_job,
