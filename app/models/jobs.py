@@ -44,6 +44,11 @@ from app.models.store import read_json, write_json
 logger = logging.getLogger(__name__)
 
 KINDS = ("build", "rebuild", "train", "retrain", "port")
+# The two job strips (Data tab, Models tab). One queue runs them all, one
+# at a time; the split is only what each tab shows.
+DATA_KINDS = ("build", "rebuild")
+MODEL_KINDS = ("train", "retrain", "port")
+SCOPES = {"data": DATA_KINDS, "models": MODEL_KINDS}
 ACTIVE = ("queued", "running")
 FINISHED = ("done", "failed", "interrupted")
 KEEP_FINISHED = 50          # job files kept once finished (newest first)
@@ -115,7 +120,7 @@ class JobQueue:
         """
         if kind not in KINDS:
             raise ValueError(f"unknown job kind {kind!r}")
-        target = {"dataset": dataset} if kind in ("build", "rebuild") else {"model": model}
+        target = {"dataset": dataset} if kind in DATA_KINDS else {"model": model}
         if not next(iter(target.values())):
             raise ValueError(f"a {kind} job needs a {next(iter(target))}")
         for job in self.list():
@@ -275,16 +280,43 @@ def execute(job, store, source_factory, progress):
         if "rebuild" in info:
             out["rebuild"] = info["rebuild"]
         return out
+    args = job.get("args") or {}
     if kind in ("train", "retrain"):
-        meta = training.train(store, job["model"], progress=progress)
+        meta = training.train(store, job["model"], dataset=args.get("to"), progress=progress)
         overall = training.test_summaries(store, job["model"])["overall"]
-        return {"generation": meta["generation"], "dataset": meta["fitted_on"],
-                "test_overall": overall}
-    if kind == "port":
-        meta = training.port(store, job["model"], job["args"]["to"], progress=progress)
-        return {"dataset": job["args"]["to"],
-                "warnings": (meta or {}).get("history", [{}])[-1].get("warnings", [])}
-    raise ValueError(f"unknown job kind {kind!r}")
+        out = {"generation": meta["generation"], "dataset": meta["fitted_on"],
+               "test_overall": overall}
+    elif kind == "port":
+        meta = training.port(store, job["model"], args["to"], progress=progress)
+        out = {"dataset": args["to"],
+               "warnings": (meta or {}).get("history", [{}])[-1].get("warnings", [])}
+    else:
+        raise ValueError(f"unknown job kind {kind!r}")
+    if args.get("delete_when_empty"):
+        out["deleted"] = delete_if_empty(store, args["delete_when_empty"], job["id"])
+    return out
+
+
+def delete_if_empty(store, ds_id, own_job=None):
+    """
+    The port dialog's "delete the old version once no models are left on
+    it": after a model has moved, delete ``ds_id`` if nothing is on it and
+    no other job for it or its models is waiting. The last job to move a
+    model away does it. Returns whether it was deleted.
+    """
+    from app.models.store import StoreError
+    if store.load_dataset(ds_id)[0] is None or store.models_on(ds_id):
+        return False
+    for other in list_jobs(store.jobs_dir):
+        if other.get("id") == own_job or other.get("state") not in ACTIVE:
+            continue
+        if other.get("dataset") == ds_id or (other.get("args") or {}).get("delete_when_empty") == ds_id:
+            return False
+    try:
+        store.delete_dataset(ds_id)
+    except StoreError:
+        return False
+    return True
 
 
 def run(job_path, niceness=0):

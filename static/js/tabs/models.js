@@ -1,71 +1,77 @@
 /**
- * Models tab (designs/model-design.md, "The tab, top to bottom").
+ * Models tab (designs/model-design.md, "The tab, top to bottom" sections
+ * 3-4, and "Three tabs"; build step 8).
  *
- * Part 1 (build step 6): the job strip, the global exclusions and the data
- * sets -- a selector grouped by lineage, and the selected data set's
- * summary, coverage strip and actions. The forms (data set, exclusion,
- * name and half-life, the port dialog) are in models-forms.js.
+ * Top to bottom: the job strip (training and porting; js/tabs/job-strip.js),
+ * a data set selector grouped by lineage (linked both ways with the Data
+ * tab), the table of the models on the selected data set, and the
+ * selected model's detail: configuration, inputs, the full cell grid of
+ * test / live metrics, history, and its actions. The forms (add and edit
+ * a model, port to another version) are in models-forms.js.
  *
- * Every rule comes from the server: which actions are possible and why
- * not, the flags, the strip already as fractions of the time range, dates
- * already written for reading. This file draws and calls routes.
+ * Live metrics, last runs, Activate and the forecast come with execution
+ * (build step 11); until then their columns show "—".
  *
- * Polling: the jobs every 2 s (they drive the "building" states), the lists
- * every 15 s (hand edits of the files show up). A list or the detail is
- * rebuilt only when its `version` changes, so a rebuild never lands
- * between a click and its handler. Everything that is edited lives in the
- * form slot, which the polling never touches.
+ * Every number arrives display-ready: scaled with the data set's sigma and
+ * summarised by the server. This file draws and calls routes.
+ *
+ * Address: #models/<data set>/<model>.
  */
 import * as api from "../api.js";
 import * as ui from "../ui.js";
 import * as forms from "./models-forms.js";
+import { jobStrip } from "./job-strip.js";
 
 const { h } = ui;
 
 const JOBS_MS = 2000;
+const LISTS_MS = 15000;
 
 const EXPLAIN = {
-  jobs: "Building a data set and training a model is a job. Jobs run in the " +
-    "background, one at a time and at low priority; they keep running when you leave this tab.",
-  exclusions: "Time spans that have bad data you'll probably want to exclude for all future data sets." + 
-    "A new data set initializes with every exclusion that " +
-    "overlaps its time range and concerns its sensors, and keeps its own copy. Exclusions " +
-    "added or changed later are flagged on the data sets they would affect.",
-  channels: "What the data looked like when the data set was built (or when its last build " +
-    "failed).\n\n" +
-    "Coverage: the share of the time range where the channel is valid: it has data, with " +
-    "no silence longer than its max gap.\n" +
-    "Gaps: how many times it went invalid. Every gap ends a segment.\n" +
-    "Missing alone: the share of the range where this channel is the only one without " +
-    "data. That time is lost because of it alone, so it is the first column to look at " +
-    "when segments are short or missing.\n" +
-    "Longest gap: its longest invalid stretch.",
-  datasets: "A data set is a frozen selection of sensor history: which sensors, which " +
-    "time range, resampled to a grid and cut into gap-free segments. Models learn from it " +
-    "and are scored on its test part.\n\nOnce built it never changes. Changing it makes " +
-    "a new version (v2, v3, …); changing its targets or horizons makes a new data set, " +
-    "because models could no longer be compared.",
+  jobs: "Training and porting a model are jobs. Jobs run in the background, one at a time " +
+    "and at low priority; they keep running when you leave this tab. Data set builds run in " +
+    "the same queue: the Data tab shows them.",
+  datasets: "Models belong to a data set: they learn from its training part and are scored on " +
+    "its test part. Choose one to see its models. Data sets are made in the Data tab.",
+  table: "Every model on a data set predicts the same cells: each target channel at each " +
+    "horizon. The numbers are a scaled RMS (the error divided by the channel's standard " +
+    "deviation in the data set), so channels in different units compare and 1.0 is about as " +
+    "good as always guessing the mean. Lower is better.\n\n" +
+    "test / live: on the data set's test part, and on live predictions (from the first " +
+    "matured one; execution comes in a later step). Overall weights every cell equally.",
+  cells: "Each cell is one target channel at one horizon, as test / live scaled RMS. The last " +
+    "column and row summarise a channel over its horizons and a horizon over the channels; " +
+    "the corner is the overall value.",
 };
-const LISTS_MS = 15000;
 
 let session = null;
 
-/** The data set named in the address (#models/<id>), if any. */
-function idFromHash() {
+/** #models/<data set>/<model> -> [data set, model] (either may be null). */
+function fromHash() {
   const parts = location.hash.replace(/^#/, "").split("/");
-  return parts[0] === "models" && parts[1] ? decodeURIComponent(parts[1]) : null;
+  if (parts[0] !== "models") return [null, null];
+  return [parts[1] ? decodeURIComponent(parts[1]) : null, parts[2] ? decodeURIComponent(parts[2]) : null];
 }
 
-function rememberSelection(id) {
-  const hash = id ? `#models/${encodeURIComponent(id)}` : "#models";
+function remember(ds, model) {
+  let hash = "#models";
+  if (ds) hash += `/${encodeURIComponent(ds)}`;
+  if (ds && model) hash += `/${encodeURIComponent(model)}`;
   if (location.hash !== hash) history.replaceState(null, "", hash);
 }
 
-/**
- * A button for one of the actions the server lists in `actions`: greyed
- * out with the server's reason when it is not possible, otherwise checked
- * against its route and feature like every other control.
- */
+/** "0.23 / 0.31", "0.23 / —", "—". */
+function pairText(pair) {
+  if (!pair) return "—";
+  const f = (x) => (x === null || x === undefined ? "—" : x.toFixed(2));
+  return `${f(pair.test)} / ${f(pair.live)}`;
+}
+
+function badge(text, kind = "", title = "") {
+  return h("span", { class: `badge ${kind}`, title }, text);
+}
+
+/** A button for an action the server allows or refuses (with its reason). */
 function actionButton(label, action, route, feature, onClick, opts = {}) {
   const button = h("button", { class: `btn${opts.danger ? " danger" : ""}`, title: opts.title || "" }, label);
   if (action && !action.ok) {
@@ -101,210 +107,98 @@ function armed(button, confirmLabel, action) {
   };
 }
 
+/** The badges a model's state calls for, in the table and the detail. */
+function stateBadges(m) {
+  const out = [badge(m.state_label, `model-${m.state}`, m.reason || "")];
+  if (m.job) out.push(badge(m.job, "warn"));
+  if (m.obsolete) out.push(badge("data set superseded", "muted",
+    "a newer version of this data set has been built: port or retrain the model there"));
+  if (m.changed) out.push(badge("changed since training", "warn",
+    "its config differs from what it was fitted with: retrain to apply it"));
+  if (m.invalid) out.push(badge("config has errors", "error"));
+  return out;
+}
+
 /** @param {HTMLElement} container */
 export async function mount(container) {
+  const [hashDs, hashModel] = fromHash();
   const s = {
-    selected: idFromHash(),
+    dataset: hashDs,
+    model: hashModel,
+    view: "horizon",             // per-horizon or per-channel columns
     listVersion: null,
-    exVersion: null,
+    tableVersion: null,
     detailVersion: null,
     detail: null,
-    lineages: [],
-    jobStates: null,       // id -> state, null before the first poll
+    table: null,
     pollers: [],
   };
   session = s;
 
   /* ---- skeleton ---------------------------------------------------- */
   const jobBox = h("div", { class: "job-strip" });
-
-  const addExclusion = h("button", { class: "btn", title: "Exclude a time span from every new data set" },
-    "+ Add exclusion");
-  ui.needs(addExclusion, "modelExclusionAdd", "write_config");
-  const exProblems = ui.banner("error");
-  const exSlot = h("div");
-  const exList = h("div");
-  const exFeedback = h("div", { class: "feedback" });
-
-  const newDataset = h("button", { class: "btn", title: "Choose sensors and a time range to learn from" },
-    "+ Build new data set");
-  ui.needs(newDataset, "modelDatasetResolve", "write_config");
-  const formSlot = h("div");
   const selector = h("div", { class: "lineages" });
-  const detailBox = h("div");
-  const dsFeedback = h("div", { class: "feedback" });
   const dsProblems = ui.banner("error");
+  const toData = h("a", { class: "tab-link", href: "#data", title: "Open this data set in the Data tab" },
+    "← in the Data tab");
+  const addModel = h("button", { class: "btn", title: "A new model on this data set" }, "+ Add model");
+  const viewToggle = h("div", { class: "view-toggle" });
+  const formSlot = h("div");
+  const tableBox = h("div");
+  const feedback = h("div", { class: "feedback" });
+  const detailBox = h("div");
+  const tableHead = h("span", null, "Models");
 
   container.append(
     ui.title("📈 Models"),
     jobBox,
-    ui.sectionHead(["Exclusions", ui.info(EXPLAIN.exclusions)], addExclusion),
-    exProblems, exSlot, exList, exFeedback,
-    ui.sectionHead(["Data sets", ui.info(EXPLAIN.datasets)], newDataset),
-    dsProblems, formSlot, selector, dsFeedback, detailBox);
+    ui.sectionHead(["Data set", ui.info(EXPLAIN.datasets)], toData),
+    dsProblems, selector,
+    ui.sectionHead([tableHead, ui.info(EXPLAIN.table)], viewToggle, addModel),
+    formSlot, tableBox, feedback, detailBox);
 
-  const sayEx = (text) => ui.setText(exFeedback, text || "");
-  const sayDs = (text) => ui.setText(dsFeedback, text || "");
+  const say = (text) => ui.setText(feedback, text || "");
 
   /* ---- jobs ---------------------------------------------------------- */
-  function jobRow(job) {
-    const fraction = typeof job.fraction === "number" ? job.fraction : 0;
-    const bar = h("div", { class: "job-bar" }, h("div", { style: { width: `${Math.round(fraction * 100)}%` } }));
-    const restart = job.restartable
-      ? ui.needs(h("button", { class: "btn", title: "Queue this job again" }, "↻ Restart"),
-        "modelJobRestart", "models_runtime")
-      : null;
-    if (restart) {
-      restart.addEventListener("click", () => ui.busy(restart, async () => {
-        try {
-          const result = await api.post("modelJobRestart", {}, { id: job.id });
-          sayDs(result.message);
-        } catch (e) {
-          sayDs(`Could not restart the job: ${ui.errorText(e)}`);
-        }
-        await pollJobs();
-      }));
+  const strip = jobStrip(jobBox, {
+    scope: "models",
+    explain: EXPLAIN.jobs,
+    say,
+    onChange: async () => {
+      await loadTable(true);
+      await loadDetail(true);
+    },
+  });
+
+  /* ---- the data set selector -------------------------------------------- */
+  function chooseDataset(id) {
+    if (s.dataset !== id) {
+      s.model = null;
+      s.detail = null;
+      s.detailVersion = null;
+      detailBox.replaceChildren();
+      forms.closeAll();
     }
-    const dismiss = job.dismissable
-      ? ui.needs(h("button", { class: "arrow", title: "Take it off the board" }, "✕"), "modelJobDismiss", null)
-      : null;
-    if (dismiss) {
-      dismiss.addEventListener("click", () => ui.busy(dismiss, async () => {
-        try {
-          await api.post("modelJobDismiss", {}, { id: job.id });
-        } catch (e) {
-          sayDs(ui.errorText(e));
-        }
-        await pollJobs();
-      }));
-    }
-    const active = job.state === "queued" || job.state === "running";
-    const detail = job.state === "failed" || job.state === "interrupted"
-      ? job.error || job.state
-      : active ? `${job.message || job.state}` : `done ${job.finished || ""}`;
-    return h("div", { class: `job ${job.state}` },
-      h("span", { class: "job-label" }, job.label),
-      h("span", { class: `job-state ${job.state}` }, job.state),
-      active ? bar : null,
-      h("span", { class: "job-detail", title: detail }, detail),
-      restart, dismiss);
-  }
-
-  async function pollJobs() {
-    let doc;
-    try {
-      doc = await api.get("modelJobs");
-    } catch (e) {
-      ui.replace(jobBox, h("div", { class: "job-note" }, `Jobs: ${ui.errorText(e)}`));
-      return;
-    }
-    const rows = doc.jobs.map(jobRow);
-    if (doc.note) rows.unshift(h("div", { class: "job-note" }, doc.note));
-    else if (!doc.runtime) rows.unshift(h("div", { class: "job-note warn" }, api.featureReason("models_runtime")));
-    if (rows.length) rows.unshift(h("div", { class: "job-board-title" }, "Jobs", ui.info(EXPLAIN.jobs)));
-    ui.replace(jobBox, rows);
-    jobBox.hidden = rows.length === 0;
-
-    // A job that finished since the last poll changes what the lists show.
-    const previous = s.jobStates;
-    s.jobStates = Object.fromEntries(doc.jobs.map((j) => [j.id, j.state]));
-    if (!previous) return;
-    const changed = doc.jobs.filter((j) => previous[j.id] !== j.state);
-    if (!changed.length) return;
-    await loadDatasets();
-    const built = changed.find((j) => j.state === "done" && (j.kind === "build" || j.kind === "rebuild")
-      && (previous[j.id] === "queued" || previous[j.id] === "running"));
-    if (built && built.kind === "build") await afterBuild(built.dataset);
-    else await loadDetail(true);
-  }
-
-  /** A new version was built: offer to move the models of the old one. */
-  async function afterBuild(id) {
-    select(id);
-    await loadDetail(true);
-    const d = s.detail;
-    if (d && d.id === id && d.parent && d.parent.models.length) openPortDialog(d);
-  }
-
-  /* ---- exclusions -------------------------------------------------- */
-  function exclusionCard(ex, nodes) {
-    const edit = h("button", { class: "btn", title: "Change this exclusion" }, "✎ Edit");
-    ui.needs(edit, "modelExclusionUpdate", "write_config");
-    edit.addEventListener("click", () => openExclusion(ex, nodes));
-    const del = h("button", { class: "btn danger", title: "Delete this exclusion (data sets keep their copies)" },
-      "Delete");
-    ui.needs(del, "modelExclusionDelete", "write_config");
-    del.addEventListener("click", armed(del, "Click again to delete", () => ui.busy(del, async () => {
-      try {
-        const result = await api.post("modelExclusionDelete", {}, { id: ex.id });
-        sayEx(result.message);
-      } catch (e) {
-        sayEx(`Could not delete: ${ui.errorText(e)}`);
-      }
-      await loadExclusions(true);
-      await loadDatasets();
-    })));
-    return h("div", { class: "card" },
-      h("div", { class: "grow" },
-        h("div", { class: "name" }, ex.span),
-        h("div", { class: "summary" }, `${ex.applies_to}${ex.note ? ` · ${ex.note}` : ""}`),
-        h("div", { class: "meta" }, ex.id)),
-      h("div", { class: "buttons" }, edit, del));
-  }
-
-  function openExclusion(ex, nodes) {
-    sayEx("");
-    forms.openExclusionForm(exSlot, ex, nodes, {
-      onDone: async (message) => {
-        if (message) sayEx(message);
-        await loadExclusions(true);
-        await loadDatasets();
-      },
-    });
-  }
-
-  let exNodes = [];
-  async function loadExclusions(force = false) {
-    let doc;
-    try {
-      doc = await api.get("modelExclusions");
-    } catch (e) {
-      ui.showBanner(exProblems, `Could not load the exclusions: ${ui.errorText(e)}`);
-      return;
-    }
-    ui.showBanner(exProblems, doc.errors.length ? ["config/models/exclusions.json:", ...doc.errors] : "");
-    exNodes = doc.nodes;
-    if (!force && doc.version === s.exVersion) return;
-    s.exVersion = doc.version;
-    ui.replace(exList, doc.exclusions.length
-      ? doc.exclusions.map((ex) => exclusionCard(ex, doc.nodes))
-      : h("div", { class: "empty section-note" }, "No exclusions."));
-  }
-
-  addExclusion.addEventListener("click", () => openExclusion(null, exNodes));
-
-  /* ---- data sets: the selector -------------------------------------- */
-  function select(id) {
-    s.selected = id;
-    rememberSelection(id);
+    s.dataset = id;
+    remember(id, s.model);
+    toData.href = id ? `#data/${encodeURIComponent(id)}` : "#data";
     selector.querySelectorAll(".version-chip").forEach((chip) =>
       chip.classList.toggle("active", chip.dataset.id === id));
   }
 
   function versionChip(v) {
-    const warn = v.flags.length > 0 || v.edited_after_build || v.invalid;
-    const title = [`${v.id} · ${v.state_label}`, v.range,
-      v.superseded ? "superseded by a newer version" : "",
-      v.edited_after_build ? "edited after build" : "",
-      v.invalid ? "the config has errors" : "",
-      ...v.flags].filter(Boolean).join("\n");
     const chip = h("button", {
       class: `btn chip version-chip state-${v.state}${v.superseded ? " superseded" : ""}` +
-        (v.id === s.selected ? " active" : ""),
+        (v.id === s.dataset ? " active" : ""),
       dataset: { id: v.id },
-      title,
-      onclick: async () => { select(v.id); await loadDetail(true); },
-    }, `v${v.version}`, h("span", { class: "chip-state" }, ` ${v.state_label}`), warn ? " ⚠" : "");
+      title: [`${v.id} · ${v.state_label}`, v.range, v.superseded ? "superseded by a newer version" : ""]
+        .filter(Boolean).join("\n"),
+      onclick: async () => {
+        chooseDataset(v.id);
+        await loadTable(true);
+      },
+    }, `v${v.version}`, h("span", { class: "chip-state" },
+      ` ${v.models} model${v.models === 1 ? "" : "s"}`));
     return chip;
   }
 
@@ -316,15 +210,15 @@ export async function mount(container) {
       ui.showBanner(dsProblems, `Could not load the data sets: ${ui.errorText(e)}`);
       return;
     }
-    ui.showBanner(dsProblems, doc.unreadable.map((u) => `${u.id}: ${u.error}`));
-    s.lineages = doc.lineages;
-    const ids = doc.lineages.flatMap((l) => l.versions.map((v) => v.id));
-    if (!s.selected || !ids.includes(s.selected)) {
-      const first = doc.lineages.length ? doc.lineages[0].versions[0].id : null;
-      if (s.selected !== first) {
-        select(first);
-        s.detailVersion = null;
-      }
+    ui.showBanner(dsProblems, "");
+    const versions = doc.lineages.flatMap((l) => l.versions);
+    if (!s.dataset || !versions.some((v) => v.id === s.dataset)) {
+      // Default: the newest built version with models, else the newest built one.
+      const built = versions.filter((v) => v.state === "built" || v.state === "data_deleted");
+      const pick = built.find((v) => v.models) || built[0] || versions[0];
+      chooseDataset(pick ? pick.id : null);
+    } else {
+      chooseDataset(s.dataset);
     }
     if (doc.version === s.listVersion) return;
     s.listVersion = doc.version;
@@ -332,262 +226,319 @@ export async function mount(container) {
       ? doc.lineages.map((l) => h("div", { class: "lineage" },
         h("div", { class: "lineage-name" }, l.name, h("span", { class: "lineage-key" }, l.lineage)),
         h("div", { class: "lineage-versions" }, l.versions.map(versionChip))))
-      : h("div", { class: "empty section-note" },
-        "No data sets yet. “+ Build new data set” starts one; data sets can also be written by " +
-        "hand as drafts in config/models/datasets/."));
+      : h("div", { class: "empty section-note" }, "No data sets yet. Models learn from a data set: ",
+        h("a", { href: "#data" }, "make one in the Data tab"), "."));
   }
 
-  /* ---- data sets: the detail ---------------------------------------- */
+  /* ---- the table --------------------------------------------------------- */
+  function renderToggle() {
+    const chip = (value, label) => h("button", {
+      class: `btn chip${s.view === value ? " on" : ""}`,
+      onclick: () => {
+        s.view = value;
+        renderToggle();
+        if (s.table) renderTable(s.table);
+      },
+    }, label);
+    ui.replace(viewToggle, chip("horizon", "per horizon"), chip("channel", "per channel"));
+  }
+
+  function renderTable(doc) {
+    const columns = s.view === "horizon"
+      ? doc.columns.horizons.map((hz) => ({ label: `+${hz}`, title: `every target channel at +${hz}`,
+        get: (m) => m.metrics && m.metrics.per_horizon[hz] }))
+      : doc.columns.channels.map((c) => ({ label: c.label, title: `${c.label} over every horizon`,
+        get: (m) => m.metrics && m.metrics.per_channel[c.key] }));
+    const head = ["Name", "Type", "State", "Active", "Inputs", "Last run", "Overall"];
+    const rows = doc.rows.map((m) => {
+      const tr = h("tr", {
+        class: m.id === s.model ? "selected" : "",
+        onclick: () => selectModel(m.id),
+      },
+      h("td", null, h("span", { class: "name" }, m.name)),
+      h("td", null, m.type_label),
+      h("td", null, stateBadges(m)),
+      h("td", { title: "Activation comes with execution, in a later step" }, m.active ? "✓" : "—"),
+      h("td", null, m.inputs === null ? "—" : String(m.inputs)),
+      h("td", { class: "muted", title: "Predictions start with execution, in a later step" }, m.last_run || "—"),
+      h("td", { class: "metric overall", title: m.overlaps ? "the test part overlaps the period it was fitted on: optimistic" : "" },
+        pairText(m.metrics && m.metrics.overall), m.overlaps ? "*" : ""),
+      columns.map((c) => h("td", { class: "metric" }, pairText(c.get(m)))));
+      return tr;
+    });
+    ui.replace(tableBox, doc.rows.length
+      ? h("div", { class: "table-scroll" }, h("table", { class: "grid models-table" },
+        h("thead", null, h("tr", null, head.map((t) => h("th", null, t)),
+          columns.map((c) => h("th", { class: "metric", title: c.title }, c.label)))),
+        h("tbody", null, rows)))
+      : h("div", { class: "empty section-note" },
+        doc.actions.add.ok ? "No models on this data set yet. “+ Add model” starts one."
+          : `No models on this data set: ${doc.actions.add.reason}.`));
+  }
+
+  async function loadTable(force = false) {
+    if (!s.dataset) {
+      s.table = null;
+      tableBox.replaceChildren();
+      ui.setText(tableHead, "Models");
+      addModel.disabled = true;
+      addModel.classList.add("unavailable");
+      addModel.title = "choose a data set first";
+      return;
+    }
+    const id = s.dataset;
+    let doc;
+    try {
+      doc = await api.get("modelModels", { dataset: id });
+    } catch (e) {
+      if (id !== s.dataset) return;
+      ui.replace(tableBox, h("div", { class: "banner error" }, `Could not load the models: ${ui.errorText(e)}`));
+      return;
+    }
+    if (id !== s.dataset) return;
+    s.table = doc;
+    ui.setText(tableHead, `Models on ${doc.dataset.name} (${id})`);
+    // Add model: the server's verdict first, then the route and the feature.
+    delete addModel.dataset.needsRoute;
+    delete addModel.dataset.needsFeature;
+    delete addModel.dataset.titleWhenOk;
+    if (!doc.actions.add.ok) {
+      addModel.disabled = true;
+      addModel.classList.add("unavailable");
+      addModel.title = doc.actions.add.reason;
+    } else {
+      addModel.title = "A new model on this data set";
+      addModel.classList.remove("unavailable");
+      ui.needs(addModel, "modelResolve", "write_config");
+    }
+    if (s.model && !doc.rows.some((m) => m.id === s.model) && !(s.detail && s.detail.dataset.id !== id)) {
+      // The model moved away (ported) or is gone.
+      s.model = null;
+      remember(id, null);
+      detailBox.replaceChildren();
+    }
+    if (!force && doc.version === s.tableVersion) return;
+    s.tableVersion = doc.version;
+    renderTable(doc);
+  }
+
+  /* ---- one model -------------------------------------------------------- */
+  function selectModel(id) {
+    s.model = id;
+    remember(s.dataset, id);
+    tableBox.querySelectorAll("tbody tr").forEach((tr, i) =>
+      tr.classList.toggle("selected", s.table && s.table.rows[i] && s.table.rows[i].id === id));
+    loadDetail(true).then(() => detailBox.scrollIntoView({ behavior: "smooth", block: "nearest" }));
+  }
+
   function facts(pairs) {
     return h("dl", { class: "facts" }, pairs.map(([k, v]) => [h("dt", null, k), h("dd", null, v)]));
   }
 
-  function strip(st) {
-    if (!st) return null;
-    const box = h("div", { class: `strip${st.built ? "" : " unbuilt"}`, title: st.built ? "" : "not built yet" },
-      st.segments.map((seg) => h("div", {
-        class: "strip-seg", title: seg.title,
-        style: { left: `${seg.from * 100}%`, width: `${Math.max((seg.to - seg.from) * 100, 0.15)}%` },
-      })),
-      (st.short || []).map((seg) => h("div", {
-        class: "strip-short", title: seg.title,
-        style: { left: `${seg.from * 100}%`, width: `${Math.max((seg.to - seg.from) * 100, 0.15)}%` },
-      })),
-      st.exclusions.map((ex) => h("div", {
-        class: "strip-ex", title: ex.title,
-        style: { left: `${ex.from * 100}%`, width: `${Math.max((ex.to - ex.from) * 100, 0.15)}%` },
-      })),
-      st.split ? h("div", { class: "strip-split", title: "the test part starts here",
-        style: { left: `${st.split.test_start * 100}%` } }) : null);
-    return h("div", { class: "strip-box" },
-      box,
-      h("div", { class: "strip-axis" }, h("span", null, st.start), h("span", null, st.end)),
-      h("div", { class: "strip-legend" },
-        st.built ? [h("span", { class: "key seg" }), "segments ",
-          (st.short || []).length ? [h("span", { class: "key short" }), "too short "] : null,
-          h("span", { class: "key gap" }), "gaps "] : "not built yet — ",
-        h("span", { class: "key ex" }), "exclusions",
-        st.split ? [" ", h("span", { class: "key split" }), "start of the test part"] : null));
+  function cellGrid(d) {
+    if (!d.metrics) {
+      return h("div", { class: "empty section-note" },
+        d.state === "untrained" ? "Not trained yet: no metrics." : "No metrics.");
+    }
+    const hz = d.columns.horizons;
+    return h("div", { class: "table-scroll" }, h("table", { class: "grid compact cell-grid" },
+      h("thead", null, h("tr", null, h("th", null, "Channel \\ horizon"),
+        hz.map((x) => h("th", { class: "metric" }, `+${x}`)), h("th", { class: "metric" }, "all horizons"))),
+      h("tbody", null,
+        d.columns.channels.map((c) => h("tr", null,
+          h("td", null, c.label, c.unit ? h("span", { class: "unit" }, ` ${c.unit}`) : null),
+          hz.map((x) => h("td", { class: "metric" }, pairText((d.metrics.cells[c.key] || {})[x]))),
+          h("td", { class: "metric sum" }, pairText(d.metrics.per_channel[c.key])))),
+        h("tr", { class: "summary-row" }, h("td", null, "all channels"),
+          hz.map((x) => h("td", { class: "metric sum" }, pairText(d.metrics.per_horizon[x]))),
+          h("td", { class: "metric overall" }, pairText(d.metrics.overall))))));
   }
 
-  function channelTable(rows) {
-    return h("table", { class: "grid compact" },
-      h("thead", null, h("tr", null, ["Channel", "Role", "Fill", "Max gap", "Scaled", "Coverage", "Gaps",
-        "Missing alone", "Longest gap"].map((t) => h("th", null, t)))),
-      h("tbody", null, rows.map((r) => h("tr", null,
-        h("td", null, r.label, r.unit ? h("span", { class: "unit" }, ` ${r.unit}`) : null),
-        h("td", null, r.role), h("td", null, r.fill), h("td", null, r.max_gap), h("td", null, r.scale),
-        h("td", null, r.coverage || "—"), h("td", null, r.gaps || "—"), h("td", null, r.alone || "—"),
-        h("td", null, r.longest_gap || "—")))));
+  function inputsView(inputs) {
+    if (!inputs) return h("div", { class: "empty section-note" }, "The data set is missing or has errors.");
+    const part = (label, p) => [label, p.all
+      ? `all (${p.chosen.length}): ${p.chosen.join(", ") || "none"}`
+      : `${p.chosen.length} of ${p.offered}: ${p.chosen.join(", ") || "none"}`];
+    return [
+      facts([part("Channels", inputs.channels), part("Lags", inputs.lags),
+        part("Calendar", inputs.calendar), ["Features", inputs.features === null ? "—" : String(inputs.features)]]),
+      inputs.errors.length ? h("div", { class: "notice error" }, inputs.errors.join("\n")) : null,
+    ];
   }
 
-  function badge(text, kind = "") {
-    return h("span", { class: `badge ${kind}` }, text);
-  }
-
-  async function act(button, route, id, message) {
-    sayDs("");
+  async function act(button, route, body, then) {
+    say("");
     await ui.busy(button, async () => {
       try {
-        const result = await api.post(route, {}, { id });
-        sayDs(result.message || message || "");
+        const result = await api.post(route, body, { id: s.model });
+        say(result.message || "");
+        if (then) await then(result);
       } catch (e) {
-        sayDs(ui.errorText(e));
+        say(ui.errorText(e));
       }
     });
     await refreshAll();
   }
 
-  function openForm(mode, d, keep) {
-    sayDs("");
-    forms.openDatasetForm(formSlot, { mode, from: d ? d.id : null, keep }, {
+  function openForm(what) {
+    say("");
+    forms.openModelForm(formSlot, what, {
       onDone: async (result) => {
-        if (result && result.message) sayDs(result.message);
-        if (result && result.id) select(result.id);
+        if (result && result.message) say(result.message);
+        if (result && result.id) {
+          s.model = result.id;
+          remember(s.dataset, result.id);
+        }
         await refreshAll();
       },
     }).then(() => formSlot.scrollIntoView({ behavior: "smooth", block: "nearest" }))
-      .catch((e) => sayDs(`Could not open the form: ${ui.errorText(e)}`));
-  }
-
-  function openPortDialog(d) {
-    forms.openPortDialog(formSlot, { dataset: d.id, parent: d.parent }, {
-      onDone: async (message) => {
-        if (message) sayDs(message);
-        await refreshAll();
-      },
-    });
-    formSlot.scrollIntoView({ behavior: "smooth", block: "nearest" });
+      .catch((e) => say(`Could not open the form: ${ui.errorText(e)}`));
   }
 
   function actionsRow(d) {
     const a = d.actions;
-    const buttons = [];
-    if (!d.frozen) {
-      buttons.push(actionButton("▶ Build", a.build, "modelDatasetBuild", "models_runtime",
-        (b) => act(b, "modelDatasetBuild", d.id), { title: "Query the data and build the segments" }));
-      buttons.push(actionButton("✎ Edit draft", a.edit_draft, "modelDatasetResolve", "write_config",
-        () => openForm("draft", d)));
-    } else {
-      buttons.push(actionButton("⟳ Refresh to now", a.refresh, "modelDatasetResolve", "write_config",
-        () => openForm("refresh", d), { title: "A new version that ends now" }));
-      buttons.push(actionButton("✎ Edit as new version", a.version, "modelDatasetResolve", "write_config",
-        () => openForm("version", d)));
-    }
-    buttons.push(actionButton("⧉ New data set from template", a.template, "modelDatasetResolve", "write_config",
-      () => openForm("template", d), { title: "A new data set (a new lineage) starting from this one" }));
-    buttons.push(actionButton("Name / half-life", a.behaviour, "modelDatasetPatch", "write_config",
-      () => forms.openBehaviourForm(formSlot, d, {
-        onDone: async (message) => { if (message) sayDs(message); await refreshAll(); },
-      }), { title: "Edit the fields that change nothing that is built" }));
-    if (d.frozen) {
-      buttons.push(actionButton("Rebuild", a.rebuild, "modelDatasetRebuild", "models_runtime",
-        (b) => act(b, "modelDatasetRebuild", d.id), { title: "Build the data again from the config" }));
-      const delData = actionButton("Delete data", a.delete_data, "modelDatasetDeleteData", "write_config",
-        null, { danger: true, title: "Delete the built segments; keep the config and build.json" });
-      if (a.delete_data.ok) delData.addEventListener("click", armed(delData, "Click again to delete the data",
-        () => act(delData, "modelDatasetDeleteData", d.id)));
-      buttons.push(delData);
-    }
-    const del = actionButton("Delete data set", a.delete, "modelDatasetDelete", "write_config", null,
-      { danger: true });
-    if (a.delete.ok) del.addEventListener("click", armed(del, "Click again to delete it", async () => {
-      await act(del, "modelDatasetDelete", d.id);
-      select(null);
-      await refreshAll();
-    }));
-    buttons.push(del);
-    return h("div", { class: "actions" }, buttons);
-  }
-
-  function editedBox(d) {
-    if (!d.edited_after_build) return null;
-    const revert = actionButton("Revert", d.actions.revert, "modelDatasetRevert", "write_config",
-      (b) => act(b, "modelDatasetRevert", d.id), { title: "Put back the data fields as they were built" });
-    const keep = actionButton("Save the edits as a new version", d.actions.save_edits,
-      "modelDatasetEditsAsVersion", "write_config", async (b) => {
-        sayDs("");
-        await ui.busy(b, async () => {
-          try {
-            const result = await api.post("modelDatasetEditsAsVersion", {}, { id: d.id });
-            sayDs(result.message);
-            select(result.dataset.id);
-          } catch (e) {
-            sayDs(ui.errorText(e));
-          }
-        });
-        await refreshAll();
+    const train = actionButton(a.train.label === "Retrain" ? "↻ Retrain" : "▶ Train", a.train,
+      "modelTrain", "models_runtime", (b) => act(b, "modelTrain", {}),
+      { title: a.train.label === "Retrain"
+        ? "Fit it again on this data set's training part (a new generation; live metrics start over)"
+        : "Fit it on this data set's training part" });
+    const edit = actionButton("✎ Edit", a.edit, "modelResolve", "write_config",
+      () => openForm({ mode: "edit", from: d.id }));
+    const port = actionButton("Port to…", a.port, "modelCompat", null, () => {
+      say("");
+      forms.openPortPanel(formSlot, d, {
+        onDone: async (message) => { if (message) say(message); await refreshAll(); },
       });
-    return h("div", { class: "notice warn" },
-      h("div", null, "⚠ Edited after build: the file's data fields differ from what was built."),
-      h("div", { class: "actions" }, revert, keep));
+      formSlot.scrollIntoView({ behavior: "smooth", block: "nearest" });
+    }, { title: "Move it to another version of this lineage, or retrain it there" });
+    const dup = actionButton("⧉ Duplicate", a.duplicate, "modelDuplicate", "write_config",
+      (b) => act(b, "modelDuplicate", {}, async (result) => {
+        s.model = result.model.id;
+        remember(s.dataset, s.model);
+      }), { title: "A copy with its artifact, under a new id (to keep this one before a retrain)" });
+    const del = actionButton("Delete", a.delete, "modelDelete", "write_config", null, { danger: true,
+      title: "Delete the model's config and artifact" });
+    if (a.delete.ok) {
+      del.addEventListener("click", armed(del, "Click again to delete", async () => {
+        await act(del, "modelDelete", {});
+        s.model = null;
+        remember(s.dataset, null);
+        detailBox.replaceChildren();
+        await refreshAll();
+      }));
+    }
+    return h("div", { class: "actions" }, train, edit, port, dup, del);
   }
 
   function renderDetail(d) {
     const parts = [];
-    const badges = [badge(d.state_label, `state-${d.state}`)];
-    if (d.superseded) badges.push(badge("superseded", "muted"));
-    if (d.edited_after_build) badges.push(badge("edited after build", "warn"));
     parts.push(h("div", { class: "detail-head" },
       h("div", { class: "grow" },
-        h("div", { class: "detail-title" }, d.name, " ", badges),
-        h("div", { class: "meta" }, `${d.id} · lineage ${d.lineage}, version ${d.version}`))));
-
+        h("div", { class: "detail-title" }, d.name, " ", stateBadges(d)),
+        h("div", { class: "meta" }, `${d.id} · uid ${d.uid || "—"} · on `,
+          h("a", { href: `#data/${encodeURIComponent(d.dataset.id)}` }, d.dataset.id)))));
     if (d.errors.length) {
       parts.push(h("div", { class: "banner error" }, ["The config has errors:", ...d.errors].join("\n")));
     }
-    if (!d.attempt && d.last_job && (d.last_job.state === "failed" || d.last_job.state === "interrupted")) {
+    if (d.last_job && (d.last_job.state === "failed" || d.last_job.state === "interrupted")) {
       parts.push(h("div", { class: "notice error" },
         `${d.last_job.label} ${d.last_job.state} (${d.last_job.finished || d.last_job.created}): ` +
         `${d.last_job.error || ""}`));
     }
-    if (d.flags.length) {
+    if (d.reason) parts.push(h("div", { class: "notice warn" }, `⚠ ${d.reason}`));
+    if (d.obsolete) {
       parts.push(h("div", { class: "notice warn" },
-        d.flags.map((f) => h("div", null, `⚠ ${f.message}`)),
-        h("div", { class: "meta" }, d.frozen
-          ? "Edit as new version (or refresh) to apply it: the form offers it."
-          : "Edit the draft to apply it: the form offers it.")));
+        "⚠ A newer version of this data set has been built. “Port to…” moves the model there, " +
+        "or retrains it there."));
     }
-    parts.push(editedBox(d));
+    if (d.changed) {
+      parts.push(h("div", { class: "notice warn" },
+        "⚠ Changed since training: the config differs from what the model was fitted with. " +
+        "Retrain to apply it; until then the metrics are those of the fitted model."));
+    }
     parts.push(actionsRow(d));
-    parts.push(strip(d.strip));
-    if (d.attempt) {
-      parts.push(h("div", { class: "notice error" },
-        h("div", null, "The last build failed. This is what it found in the data:"),
-        d.attempt.culprits.map((c) => h("div", null, `→ ${c}`)),
-        facts(d.attempt.facts)));
+    if (d.actions.train.ok && d.actions.train.warnings.length) {
+      parts.push(h("div", { class: "notice warn" },
+        d.actions.train.warnings.map((w) => h("div", null, `⚠ ${d.actions.train.label}: ${w}`))));
     }
-    if (d.build && d.build.warnings.length) {
-      parts.push(h("div", { class: "notice warn" }, d.build.warnings.map((w) => h("div", null, `⚠ ${w}`))));
+    parts.push(h("div", { class: "part" }, "Metrics: test / live", ui.info(EXPLAIN.cells)), cellGrid(d));
+    if (d.overlaps) {
+      parts.push(h("div", { class: "meta warn" },
+        "The test part overlaps the period the model was fitted on (it was ported): its test metric is optimistic."));
+    }
+    if (d.test_elsewhere) {
+      parts.push(h("div", { class: "meta warn" }, `The test metrics were computed on ${d.test_elsewhere}.`));
     }
     parts.push(h("div", { class: "detail-columns" },
       h("div", null, h("div", { class: "part" }, "Configuration"), facts(d.facts)),
-      h("div", null, h("div", { class: "part" }, "Build"),
-        d.build ? facts(d.build.facts) : h("div", { class: "empty section-note" }, "Not built yet."))));
-    parts.push(h("div", { class: "part" }, "Channels", ui.info(EXPLAIN.channels)), channelTable(d.channels));
-    parts.push(h("div", { class: "part" }, "Exclusions in this data set"),
-      d.exclusions.length
-        ? h("ul", { class: "plain" }, d.exclusions.map((ex) => h("li", null, ex.span,
-          h("span", { class: "meta" }, ` · ${ex.applies_to}${ex.note ? ` · ${ex.note}` : ""}` +
-            (ex.source ? ` · from ${ex.source}` : " · own")))))
-        : h("div", { class: "empty section-note" }, "None."));
-    parts.push(h("div", { class: "part" }, "Models on this data set"),
-      d.models.length
-        ? h("ul", { class: "plain" }, d.models.map((m) => h("li", null, m.name,
-          h("span", { class: "meta" }, ` · ${m.model} · ${m.state}${m.active ? " · active" : ""}`))))
-        : h("div", { class: "empty section-note" }, "No models on this data set."));
-    if (d.parent) {
-      const n = d.parent.models.length;
-      const move = h("button", { class: "btn", title: "Port, retrain or leave the models of the previous version" },
-        `Models on ${d.parent.id} (${n})…`);
-      move.addEventListener("click", () => openPortDialog(d));
-      parts.push(h("div", { class: "row", style: { marginTop: "0.8em" } },
-        h("span", { class: "meta" }, `Derived from ${d.parent.id}.`), move));
-    }
+      h("div", null, h("div", { class: "part" }, "Fit"),
+        d.fit.length ? facts(d.fit) : h("div", { class: "empty section-note" }, "Not trained yet."))));
+    parts.push(h("div", { class: "part" }, "Inputs"), inputsView(d.inputs));
+    parts.push(h("div", { class: "part" }, "History"),
+      d.history.length
+        ? h("ul", { class: "plain" }, d.history.map((x) => h("li", null,
+          h("span", { class: "meta" }, `${x.at} · `), x.text,
+          x.warnings.map((w) => h("div", { class: "meta warn" }, `⚠ ${w}`)))))
+        : h("div", { class: "empty section-note" }, "Nothing yet."));
     ui.replace(detailBox, h("div", { class: "card block detail" }, parts));
     ui.applyAvailability(detailBox);
   }
 
   async function loadDetail(force = false) {
-    if (!s.selected) {
+    if (!s.model) {
       s.detail = null;
       s.detailVersion = null;
       detailBox.replaceChildren();
       return;
     }
+    const id = s.model;
     let d;
     try {
-      d = await api.get("modelDataset", { id: s.selected });
+      d = await api.get("modelModel", { id });
     } catch (e) {
+      if (id !== s.model) return;
       if (e instanceof api.ApiError && e.status === 404) {
-        select(null);
+        s.model = null;
+        remember(s.dataset, null);
         detailBox.replaceChildren();
         return;
       }
-      ui.replace(detailBox, h("div", { class: "banner error" }, `Could not load ${s.selected}: ${ui.errorText(e)}`));
+      ui.replace(detailBox, h("div", { class: "banner error" }, `Could not load ${id}: ${ui.errorText(e)}`));
       return;
     }
-    if (d.id !== s.selected) return;          // the selection moved on meanwhile
+    if (id !== s.model) return;
     s.detail = d;
+    if (d.dataset.id !== s.dataset) {
+      // Ported or retrained elsewhere: follow it.
+      chooseDataset(d.dataset.id);
+      s.model = id;
+      remember(d.dataset.id, id);
+      await loadTable(true);
+    }
     if (!force && d.page_version === s.detailVersion) return;
     s.detailVersion = d.page_version;
     renderDetail(d);
   }
 
   async function refreshAll() {
-    await Promise.all([loadDatasets(), pollJobs()]);
+    await Promise.all([loadDatasets(), strip.poll()]);
+    await loadTable(true);
     await loadDetail(true);
   }
 
-  newDataset.addEventListener("click", () => openForm("new", null));
+  addModel.addEventListener("click", () => {
+    if (s.dataset) openForm({ mode: "new", dataset: s.dataset });
+  });
 
   /* ---- start ----------------------------------------------------------- */
-  await Promise.all([loadExclusions(), loadDatasets()]);
+  renderToggle();
+  await loadDatasets();
+  await loadTable(true);
   await loadDetail(true);
-  s.pollers.push(ui.poll(pollJobs, JOBS_MS));
+  s.pollers.push(ui.poll(() => strip.poll(), JOBS_MS));
   s.pollers.push(ui.poll(async () => {
-    await loadExclusions();
     await loadDatasets();
+    await loadTable();
     await loadDetail();
   }, LISTS_MS));
 }

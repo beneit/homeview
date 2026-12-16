@@ -80,6 +80,7 @@ def check(model_cfg, meta, dataset_cfg, *, has_data=True, test_period=None):
     if meta is None:
         port["warnings"].append("untrained: only the data set changes")
     else:
+        missing_lags = {}           # lag -> fitted inputs that need it
         for f in meta.get("features") or ():
             if "calendar" in f:
                 if f["calendar"] not in offered["calendar"]:
@@ -89,7 +90,11 @@ def check(model_cfg, meta, dataset_cfg, *, has_data=True, test_period=None):
             if f["channel"] not in offered["channels"]:
                 _block(port, f"input channel {f['channel']} is not offered")
             elif lag not in offered["lags"]:
-                _block(port, f"lag {lag} ({f['name']}) is not offered")
+                missing_lags.setdefault(lag, []).append(f["name"])
+        # One message per missing lag, however many channels were fitted with it.
+        for lag, names in missing_lags.items():
+            _block(port, f"lag {lag} is not offered" + (
+                f" ({names[0]})" if len(names) == 1 else f" ({len(names)} fitted inputs use it)"))
         # Deduplicate (one message per missing channel, not per lag).
         port["blocked"] = list(dict.fromkeys(port["blocked"]))
         old = meta.get("dataset_config") or {}

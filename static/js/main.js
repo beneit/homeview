@@ -20,6 +20,8 @@ const TABS = [
   { id: "dashboard", label: "Dashboard" },
   { id: "sensors", label: "Sensors" },
   { id: "actuators", label: "Actuators" },
+  { id: "variables", label: "Variables" },
+  { id: "data", label: "Data" },
   { id: "models", label: "Models" },
   { id: "system", label: "System" },
 ];

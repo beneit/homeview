@@ -69,8 +69,11 @@ _DATASET_ORDER = ("id", "lineage", "version", "parent", "revision", "name",
                   "live_half_life", "exclusions")
 _CHANNEL_ORDER = ("node", "field", "role", "fill", "max_gap", "scale")
 _EXCLUSION_ORDER = ("id", "source", "start", "end", "nodes", "note")
-_MODEL_ORDER = ("id", "name", "dataset", "model", "params", "target_mode",
+_MODEL_ORDER = ("id", "uid", "name", "dataset", "model", "params", "target_mode",
                 "inputs", "options", "active", "every")
+# A model's identity (designs/variables-design.md, "Model identity"):
+# twelve random hex digits, set at creation, never changed.
+UID_RE = re.compile(r"^[0-9a-f]{12}$")
 
 
 # ---------------------------------------------------------------------- #
@@ -933,6 +936,10 @@ def validate_model(cfg, *, specs=None, dataset_cfg=None):
     if not isinstance(cfg, dict):
         return cfg, {"": "must be an object"}
     out = copy.deepcopy(cfg)
+    # A missing uid is no error: the store gives a hand-written model one
+    # the first time the tab lists it (ModelStore.ensure_uid).
+    if "uid" in cfg and not (isinstance(cfg["uid"], str) and UID_RE.match(cfg["uid"])):
+        errors["uid"] = "must be twelve hex digits (0-9, a-f); it is set when a model is created"
     if not str(cfg.get("name") or "").strip():
         errors["name"] = "a name is required"
     if not cfg.get("dataset"):
@@ -995,6 +1002,12 @@ def resolve_model(draft, touched=None, *, specs, dataset_cfg=None):
     """
     The model form's helper, like :func:`resolve` for data sets.
 
+    ``touched``: the paths the user set (``"params.alpha"``), or None when
+    every value present counts as chosen (saving, scripts, hand edits). With
+    a list, parameters and options the chosen type does not have are
+    dropped unless touched: they belong to the type picked before, and a new
+    type starts from its own defaults.
+
     Returns:
         dict: ``{"resolved", "errors", "hints", "locked", "prefill"}``.
     """
@@ -1003,17 +1016,24 @@ def resolve_model(draft, touched=None, *, specs, dataset_cfg=None):
     d["name"] = str(d.get("name") or "").strip()
     spec = specs.get(d.get("model")) if d.get("model") else None
     params = d.get("params") if isinstance(d.get("params"), dict) else {}
+    options = d.get("options") if isinstance(d.get("options"), dict) else {}
     if spec is not None:
+        if touched is not None:
+            chosen = set(touched)
+            params = {k: v for k, v in params.items()
+                      if k in spec.params or f"params.{k}" in chosen}
+            options = {k: v for k, v in options.items()
+                       if k in spec.options or f"options.{k}" in chosen}
         merged = dict(spec.params)
         merged.update(params)
         params = merged
-        options = dict(spec.options)
-        options.update(d.get("options") or {})
-        d["options"] = options
+        merged = dict(spec.options)
+        merged.update(options)
+        options = merged
         if not spec.is_available():
             hints["model"] = spec.unavailable_reason()
     d["params"] = params
-    d.setdefault("options", {})
+    d["options"] = options
     d.setdefault("target_mode", "level")
     inputs = d.get("inputs") if isinstance(d.get("inputs"), dict) else {}
     for part in ("channels", "lags", "calendar"):
@@ -1029,7 +1049,7 @@ def resolve_model(draft, touched=None, *, specs, dataset_cfg=None):
         d["every"] = format_duration(every)
     resolved, errors = validate_model(d, specs=specs, dataset_cfg=dataset_cfg)
     resolved = {k: v for k, v in resolved.items()
-                if k != "id" or "id" in (draft or {})}
+                if k not in ("id", "uid") or k in (draft or {})}
     return {"resolved": resolved, "errors": errors, "hints": hints,
             "locked": [], "prefill": {}}
 

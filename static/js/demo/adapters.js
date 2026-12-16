@@ -1198,13 +1198,13 @@ export async function modeMove(params, body) {
 }
 
 /* ------------------------------------------------------------------ *
- *  Models tab                                                         *
+ *  Data and Models tabs                                               *
  * ------------------------------------------------------------------ */
 
 /*
  * The demo has no data sets or models yet: the export bakes them with the
- * real pipeline in build step 10 (designs/model-design.md, "Demo"), and
- * these routes then read its documents. Until then the tab shows its
+ * real pipeline in build step 14 (designs/model-design.md, "Demo"), and
+ * these routes then read its documents. Until then the tabs show their
  * empty states, and every action is greyed out (its route has demo: null).
  */
 export async function modelExclusions() {
@@ -1220,5 +1220,18 @@ export async function modelDataset(params) {
 }
 
 export async function modelJobs() {
-  return { ok: true, jobs: [], active: 0, runtime: false, note: "Jobs run on the live installation." };
+  return { ok: true, jobs: [], active: 0, elsewhere: null, runtime: false,
+    note: "Jobs run on the live installation." };
+}
+
+export async function modelRegistry() {
+  return { ok: true, types: [] };
+}
+
+export async function modelModels(params) {
+  throw new ApiError(`no data set ${params.dataset}`, { status: 404 });
+}
+
+export async function modelModel(params) {
+  throw new ApiError(`no model ${params.id}`, { status: 404 });
 }

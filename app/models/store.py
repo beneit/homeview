@@ -24,6 +24,7 @@ import json
 import logging
 import os
 import re
+import secrets
 import shutil
 import tempfile
 import threading
@@ -583,6 +584,26 @@ class ModelStore:
             raise StoreError({"": f"no model {model_id!r}"})
         return cfg
 
+    def ensure_uid(self, model_id):
+        """
+        Give a model without a ``uid`` (one written by hand) its uid, once.
+        Called by the tab's documents in the webservice only, never by a
+        job, so one process assigns it. Returns the uid, or None if the
+        file is missing or unreadable.
+        """
+        with self._lock:
+            try:
+                cfg = read_json(self.model_path(model_id))
+            except json.JSONDecodeError:
+                return None
+            if not isinstance(cfg, dict):
+                return None
+            if cfg.get("uid"):
+                return cfg["uid"]
+            cfg["uid"] = new_uid()
+            write_json(self.model_path(model_id), schema._ordered(cfg, schema._MODEL_ORDER))
+            return cfg["uid"]
+
     def models_on(self, ds_id):
         return [m for m in self.model_ids()
                 if (self.load_model(m)[0] or {}).get("dataset") == ds_id]
@@ -596,23 +617,29 @@ class ModelStore:
     def save_model(self, draft, model_id=None):
         """
         Create (``model_id`` None) or replace a model config. The draft is
-        resolved against the registry and its data set first.
+        resolved against the registry and its data set first. A new model
+        gets a new ``uid``; a replaced one keeps its own, whatever the
+        draft says.
         """
         from app.models.registry import MODELS
         with self._lock:
             ds_cfg = self.dataset(draft.get("dataset") or "")
-            result = schema.resolve_model(draft, specs=MODELS, dataset_cfg=ds_cfg)
+            result = schema.resolve_model({k: v for k, v in draft.items()
+                                           if k not in ("id", "uid")},
+                                          specs=MODELS, dataset_cfg=ds_cfg)
             if result["errors"]:
                 raise StoreError(result["errors"])
             cfg = result["resolved"]
             if model_id is None:
                 model_id = _unique(slug(cfg["name"], "model"), set(self.model_ids()))
+                uid = new_uid()
             else:
                 old = self.model(model_id)
                 if old.get("dataset") != cfg.get("dataset"):
                     raise StoreError({"dataset": "a model moves to another data set "
                                                  "only by porting"})
-            cfg = schema._ordered(dict(cfg, id=model_id), schema._MODEL_ORDER)
+                uid = old.get("uid") or new_uid()
+            cfg = schema._ordered(dict(cfg, id=model_id, uid=uid), schema._MODEL_ORDER)
             write_json(self.model_path(model_id), cfg)
             return cfg
 
@@ -629,7 +656,7 @@ class ModelStore:
             cfg = self.model(model_id)
             name = name or f"{cfg['name']} (copy)"
             new_id = _unique(slug(name, "model"), set(self.model_ids()))
-            new = dict(cfg, id=new_id, name=name, active=False)
+            new = dict(cfg, id=new_id, uid=new_uid(), name=name, active=False)
             if os.path.isdir(self.model_dir(model_id)):
                 shutil.copytree(self.model_dir(model_id), self.model_dir(new_id),
                                 ignore=shutil.ignore_patterns("live.json", ".tmp-*"))
@@ -639,7 +666,8 @@ class ModelStore:
                         "action": "duplicate", "from": model_id,
                         "at": schema.format_time(schema.now_utc(), self.tz)})
                     write_json(self.meta_path(new_id), meta)
-            write_json(self.model_path(new_id), schema._ordered(new, schema._MODEL_ORDER))
+            new = schema._ordered(new, schema._MODEL_ORDER)
+            write_json(self.model_path(new_id), new)
             return new
 
     def delete_model(self, model_id):
@@ -650,22 +678,44 @@ class ModelStore:
 
     def model_state(self, model_id):
         """
-        ``{"state", "obsolete", "fitted_on", "generation", "reason"}`` with
-        state one of untrained | trained | ported | unavailable.
+        ``{"state", "obsolete", "fitted_on", "generation", "reason",
+        "changed"}`` with state one of untrained | trained | ported |
+        unavailable. ``changed``: the config's type, parameters, target
+        mode, inputs or options differ from what the artifact was fitted
+        with ("changed since training": a retrain applies them).
         """
         from app.models.registry import MODELS
         cfg = self.model(model_id)
         spec = MODELS.get(cfg.get("model"))
         meta = self.meta(model_id) if self.artifact_path(model_id) else None
         out = {"state": "untrained", "obsolete": False, "fitted_on": None,
-               "generation": 0, "reason": None}
+               "generation": 0, "reason": None, "changed": False}
         if meta:
             out["fitted_on"] = meta.get("fitted_on")
             out["generation"] = int(meta.get("generation") or 0)
             out["state"] = "trained" if meta.get("fitted_on") == cfg.get("dataset") else "ported"
+            out["changed"] = fitted_config_differs(cfg, meta)
         if spec is None or not spec.is_available():
             out["state"] = "unavailable"
             out["reason"] = (spec.unavailable_reason() if spec is not None
                              else f"unknown model type {cfg.get('model')!r}")
         out["obsolete"] = self.superseded(cfg.get("dataset") or "")
         return out
+
+
+def new_uid():
+    """A model's identity: twelve random hex digits."""
+    return secrets.token_hex(6)
+
+
+# The fields of a model config a fit depends on (meta.json keeps them as
+# "config"): editing one marks the model "changed since training".
+FITTED_FIELDS = ("model", "params", "target_mode", "inputs", "options")
+
+
+def fitted_config_differs(cfg, meta):
+    fitted = meta.get("config")
+    if fitted is None:           # fitted before meta.json recorded it
+        fitted = {"model": meta.get("type"), "params": meta.get("params"),
+                  "target_mode": meta.get("target_mode")}
+    return any(cfg.get(k) != fitted.get(k) for k in FITTED_FIELDS if k in fitted)

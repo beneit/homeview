@@ -20,8 +20,8 @@ import json
 
 import pandas as pd
 
-from app.models import schema
-from app.models.jobs import ACTIVE, list_jobs
+from app.models import metrics, schema
+from app.models.jobs import ACTIVE, SCOPES, list_jobs
 from app.models.store import StoreError, read_json, write_json
 
 FORM_MODES = ("new", "template", "version", "refresh", "draft")
@@ -187,12 +187,17 @@ def job_row(store, job):
     target = job.get("dataset") or job.get("model") or ""
     kind = job.get("kind") or ""
     progress = job.get("progress") or {}
+    to = (job.get("args") or {}).get("to")
+    label = f"{JOB_LABELS.get(kind, kind)} {target}".strip()
+    if to:
+        label += f" → {to}" if kind == "port" else f" on {to}"
     return {
         "id": job.get("id"),
         "kind": kind,
         "dataset": job.get("dataset"),
         "model": job.get("model"),
-        "label": f"{JOB_LABELS.get(kind, kind)} {target}".strip(),
+        "to": to,
+        "label": label,
         "state": job.get("state"),
         "fraction": progress.get("fraction"),
         "message": progress.get("message"),
@@ -204,9 +209,15 @@ def job_row(store, job):
     }
 
 
-def jobs_doc(store, jobs=None, now=None):
+SCOPE_TABS = {"data": "Data", "models": "Models"}
+
+
+def jobs_doc(store, jobs=None, now=None, scope=None):
     """
-    The job board, newest first:
+    The job board, newest first. ``scope`` ("data": builds, "models":
+    training and porting) keeps one tab's jobs; ``elsewhere`` then says
+    what the other tab's jobs are doing, since one queue runs them all one
+    at a time and a queued job may be waiting for one of them.
 
     - queued and running jobs, always;
     - failed and interrupted ones until they are restarted (the new job
@@ -217,6 +228,22 @@ def jobs_doc(store, jobs=None, now=None):
     """
     jobs = list_jobs(store.jobs_dir) if jobs is None else jobs
     now = schema.parse_time(now) if now is not None else schema.now_utc()
+    elsewhere = None
+    if scope is not None:
+        kinds = SCOPES.get(scope)
+        if kinds is None:
+            raise StoreError({"scope": f"unknown scope {scope!r}"})
+        other = [j for j in jobs if j.get("kind") not in kinds and j.get("state") in ACTIVE]
+        if other:
+            running = next((j for j in other if j.get("state") == "running"), None)
+            queued = sum(1 for j in other if j.get("state") == "queued")
+            tab = next(SCOPE_TABS[k] for k, v in SCOPES.items() if k != scope)
+            parts = [f"{job_row(store, running)['label']} is running"] if running else []
+            if queued:
+                parts.append(f"{queued} more queued")
+            elsewhere = {"tab": tab, "running": bool(running), "queued": queued,
+                         "text": f"{tab} tab: {', '.join(parts)}. Jobs run one at a time."}
+        jobs = [j for j in jobs if j.get("kind") in kinds]
     shown = []
     for job in reversed(jobs):
         state = job.get("state")
@@ -231,7 +258,8 @@ def jobs_doc(store, jobs=None, now=None):
                 if (now - finished).total_seconds() > DONE_SHOWN_SECONDS:
                     continue
         shown.append(job_row(store, job))
-    return {"jobs": shown, "active": sum(1 for j in jobs if j.get("state") in ACTIVE)}
+    return {"jobs": shown, "active": sum(1 for j in jobs if j.get("state") in ACTIVE),
+            "elsewhere": elsewhere}
 
 
 # ---------------------------------------------------------------------- #
@@ -571,8 +599,15 @@ def dataset_detail(store, ds_id, jobs=None):
     if cfg.get("parent"):
         pcfg, _ = store.load_dataset(cfg["parent"])
         if pcfg is not None:
+            rows = _model_rows(store, by_dataset.get(cfg["parent"], []))
+            if frozen and not errors:
+                # The port dialog: can each one be ported here, or retrained here?
+                for row in rows:
+                    row["compat"] = model_compat(store, row["id"], ds_id)
+                    row["busy"] = any(j.get("model") == row["id"] and j.get("state") in ACTIVE
+                                      for j in jobs)
             parent = {"id": cfg["parent"], "name": pcfg.get("name") or cfg["parent"],
-                      "models": _model_rows(store, by_dataset.get(cfg["parent"], []))}
+                      "models": rows}
 
     last_job = None
     mine = [j for j in jobs if j.get("dataset") == ds_id]
@@ -789,3 +824,528 @@ def save_edits_as_version(store, ds_id, now=None):
         except Exception:
             write_json(store.dataset_path(ds_id), edited)     # leave it as it was
             raise
+
+
+# ---------------------------------------------------------------------- #
+#  Models: the registry, the table, one model, the form                  #
+# ---------------------------------------------------------------------- #
+MODEL_STATE_LABELS = {
+    "untrained": "untrained",
+    "trained": "trained",
+    "ported": "ported",
+    "unavailable": "unavailable",
+}
+TARGET_MODE_LABELS = {"level": "level (predict the value)",
+                      "delta": "delta (predict the change from now)"}
+HISTORY_LABELS = {"train": "Trained", "retrain": "Retrained", "port": "Ported",
+                  "duplicate": "Duplicated"}
+MODEL_FORM_MODES = ("new", "edit")
+
+
+def registry_doc():
+    """``api/models/registry``: every model type, available or not."""
+    from app.models.registry import describe_all
+    return {"types": describe_all()}
+
+
+def _type_label(type_key):
+    from app.models.registry import MODELS
+    spec = MODELS.get(type_key)
+    return (spec.label or type_key) if spec is not None else f"{type_key} (unknown type)"
+
+
+def _model_jobs(jobs, model_id):
+    return [j for j in jobs if j.get("model") == model_id]
+
+
+def _busy(jobs, model_id):
+    return any(j.get("state") in ACTIVE for j in _model_jobs(jobs, model_id))
+
+
+def _read_live(store, model_id, meta):
+    """live.json's cells, if they belong to the current generation."""
+    try:
+        live = read_json(store.live_path(model_id)) or {}
+    except (json.JSONDecodeError, OSError):
+        return {}
+    if meta is None or live.get("generation") != meta.get("generation"):
+        return {}
+    return live.get("cells") or {}
+
+
+def _scaler_for(store, ds_id, meta):
+    """The yardstick: the current data set's sigma (its build), else the model's own."""
+    info = store.build_info(ds_id) or {}
+    return info.get("scaler") or (meta or {}).get("scaler") or {}
+
+
+def _metric_pairs(store, cfg, ds_cfg, meta):
+    """
+    ``metrics.test_live`` for a model on its current data set: overall, per
+    horizon, per channel and every cell as ``{"test", "live"}``, scaled RMS,
+    None for "—". None without a fit.
+    """
+    if meta is None or ds_cfg is None:
+        return None
+    channels = [schema.channel_key(c) for c in schema.target_channels(ds_cfg)]
+    horizons = list(ds_cfg.get("horizons") or [])
+    sigma = _scaler_for(store, cfg["dataset"], meta)
+    test = metrics.summaries(metrics.test_mse((meta.get("test") or {}).get("cells")),
+                             sigma, channels, horizons)
+    live = metrics.summaries(metrics.live_mse(_read_live(store, cfg["id"], meta)),
+                             sigma, channels, horizons)
+    return metrics.test_live(test, live)
+
+
+def _state_text(state, ds_id):
+    label = MODEL_STATE_LABELS.get(state["state"], state["state"])
+    if state["state"] == "ported" and state.get("fitted_on"):
+        label += f" (fitted on {state['fitted_on']})"
+    return label
+
+
+def _job_text(jobs, model_id):
+    active = [j for j in _model_jobs(jobs, model_id) if j.get("state") in ACTIVE]
+    if not active:
+        return None
+    job = active[-1]
+    kind = JOB_LABELS.get(job.get("kind"), job.get("kind"))
+    return f"{kind} {'running' if job['state'] == 'running' else 'queued'}"
+
+
+def _input_count(cfg, ds_cfg):
+    from app.models.framing import feature_specs
+    if ds_cfg is None:
+        return None
+    selection, problems = schema.resolve_inputs(cfg.get("inputs"), ds_cfg)
+    if problems:
+        return None
+    return len(feature_specs(ds_cfg, selection))
+
+
+def model_row(store, cfg, ds_cfg, jobs):
+    """One row of the table."""
+    model_id = cfg["id"]
+    try:
+        state = store.model_state(model_id)
+    except StoreError:
+        state = {"state": "unknown", "obsolete": False, "changed": False}
+    meta = store.meta(model_id) if store.artifact_path(model_id) else None
+    _, errors = store.load_model(model_id)
+    test = (meta or {}).get("test") or {}
+    return {
+        "id": model_id,
+        "name": cfg.get("name") or model_id,
+        "type": cfg.get("model"),
+        "type_label": _type_label(cfg.get("model")),
+        "state": state["state"],
+        "state_label": _state_text(state, cfg.get("dataset")),
+        "obsolete": bool(state.get("obsolete")),
+        "changed": bool(state.get("changed")),
+        "reason": state.get("reason"),
+        "invalid": bool(errors),
+        "active": bool(cfg.get("active")),
+        "inputs": _input_count(cfg, ds_cfg),
+        # Execution (build step 11) writes the last run and skip reasons.
+        "last_run": None,
+        "job": _job_text(jobs, model_id),
+        "overlaps": bool(test.get("overlaps_training")),
+        "metrics": _metric_pairs(store, cfg, ds_cfg, meta),
+    }
+
+
+def _target_columns(store, ds_cfg):
+    return {
+        "horizons": list(ds_cfg.get("horizons") or []),
+        "channels": [{"key": schema.channel_key(c),
+                      "label": channel_label(store, c.get("node"), c.get("field")),
+                      "unit": _unit(store, c.get("node"), c.get("field"))}
+                     for c in schema.target_channels(ds_cfg)],
+    }
+
+
+def _add_allowed(store, ds_id, cfg, errors):
+    if errors:
+        return _allowed(False, "the data set's config has errors")
+    if not store.is_frozen(ds_id):
+        return _allowed(False, "models go on built data sets: build it first")
+    return _allowed(True)
+
+
+def models_doc(store, ds_id, jobs=None):
+    """
+    ``api/models/models?dataset=<id>``: the table of the models on one data
+    set, display-ready (metrics scaled and summarised). Raises StoreError
+    for an unknown data set.
+    """
+    jobs = list_jobs(store.jobs_dir) if jobs is None else jobs
+    cfg, errors = store.load_dataset(ds_id)
+    if cfg is None:
+        raise StoreError(errors or {"": f"no data set {ds_id!r}"})
+    rows = []
+    for model_id in store.model_ids():
+        store.ensure_uid(model_id)
+        try:
+            mcfg = read_json(store.model_path(model_id)) or {}
+        except (json.JSONDecodeError, OSError):
+            continue
+        if mcfg.get("dataset") != ds_id:
+            continue
+        rows.append(model_row(store, dict(mcfg, id=model_id), None if errors else cfg, jobs))
+    rows.sort(key=lambda r: r["name"].lower())
+    state = store.dataset_state(ds_id, jobs)
+    doc = {
+        "dataset": {"id": ds_id, "name": cfg.get("name") or ds_id,
+                    "lineage": cfg.get("lineage") or ds_id,
+                    "state": state, "state_label": STATE_LABELS.get(state, state)},
+        "columns": _target_columns(store, cfg) if not errors else {"horizons": [], "channels": []},
+        "rows": rows,
+        "actions": {"add": _add_allowed(store, ds_id, cfg, errors)},
+    }
+    doc["version"] = version_of(doc)
+    return doc
+
+
+def model_compat(store, model_id, ds_id):
+    """
+    ``api/models/models/<id>/compat?dataset=<id>``: can the model be ported
+    to that data set, or retrained on it? ``{"port", "retrain"}``, each
+    ``{"ok", "blocked", "warnings"}``.
+    """
+    from app.models.compat import check
+    cfg = store.model(model_id)
+    ds_cfg, errors = store.load_dataset(ds_id)
+    if ds_cfg is None:
+        raise StoreError({"": f"no data set {ds_id!r}"})
+    if errors:
+        bad = {"ok": False, "blocked": [f"{ds_id}: the config has errors"], "warnings": []}
+        return {"port": bad, "retrain": dict(bad)}
+    meta = store.meta(model_id) if store.artifact_path(model_id) else None
+    info = store.build_info(ds_id)
+    test_period = None
+    if info and info.get("split"):
+        try:
+            test_period = (schema.parse_time(info["split"]["test_start"]),
+                           schema.parse_time(info["split"]["test_end"]))
+        except (KeyError, ValueError):
+            test_period = None
+    has_data = store.segments_path(ds_id) is not None
+    result = check(cfg, meta, ds_cfg, has_data=has_data, test_period=test_period)
+    port = result["port"]
+    if meta is None and not has_data:
+        # An untrained model's port only changes its data set: no data needed.
+        port["blocked"] = [b for b in port["blocked"] if "no data on disk" not in b]
+        port["ok"] = not port["blocked"]
+    if not store.is_frozen(ds_id):
+        message = f"{ds_id} is not built yet"
+        for part in (result["port"], result["retrain"]):
+            part["blocked"].append(message)
+            part["ok"] = False
+    if store.edited_after_build(ds_id):
+        message = f"{ds_id} was edited after its build"
+        for part in (result["port"], result["retrain"]):
+            part["blocked"].append(message)
+            part["ok"] = False
+    return result
+
+
+def _history_rows(store, meta):
+    rows = []
+    for h in reversed((meta or {}).get("history") or []):
+        action = h.get("action")
+        text = HISTORY_LABELS.get(action, action or "?")
+        if action == "port":
+            text += f" from {h.get('from')} to {h.get('dataset')}"
+        elif action == "duplicate":
+            text += f" from {h.get('from')}"
+        else:
+            text += f" on {h.get('dataset')}" + (f" (moved from {h['from']})" if h.get("from") else "")
+        if h.get("generation"):
+            text += f" · generation {h['generation']}"
+        rows.append({"at": when(h.get("at"), store.tz), "text": text,
+                     "warnings": list(h.get("warnings") or [])})
+    return rows
+
+
+def _inputs_view(store, cfg, ds_cfg):
+    """The input selection for reading: chosen and offered per part."""
+    if ds_cfg is None:
+        return None
+    offered = schema.offered_features(ds_cfg)
+    selection, problems = schema.resolve_inputs(cfg.get("inputs"), ds_cfg)
+    labels = {schema.channel_key(c): channel_label(store, c.get("node"), c.get("field"))
+              for c in ds_cfg.get("channels") or ()}
+    raw = cfg.get("inputs") or {}
+    return {
+        "channels": {"all": raw.get("channels") == "all",
+                     "chosen": [labels.get(k, k) for k in selection["channels"]],
+                     "offered": len(offered["channels"])},
+        "lags": {"all": raw.get("lags") == "all", "chosen": selection["lags"],
+                 "offered": len(offered["lags"])},
+        "calendar": {"all": raw.get("calendar") == "all",
+                     "chosen": [CALENDAR_LABELS.get(c, c) for c in selection["calendar"]],
+                     "offered": len(offered["calendar"])},
+        "features": _input_count(cfg, ds_cfg),
+        "errors": list(problems.values()),
+    }
+
+
+def _model_facts(store, cfg, meta):
+    from app.models.registry import MODELS
+    spec = MODELS.get(cfg.get("model"))
+    params = cfg.get("params") or {}
+    facts = [
+        ["Id", cfg.get("id")],
+        ["Uid", cfg.get("uid") or "—"],
+        ["Type", _type_label(cfg.get("model"))],
+        ["Parameters", ", ".join(f"{k} = {v}" for k, v in params.items()) or "none"],
+        ["Target mode", TARGET_MODE_LABELS.get(cfg.get("target_mode"), cfg.get("target_mode"))],
+        ["Options", ", ".join(f"{k} = {v}" for k, v in (cfg.get("options") or {}).items()) or "none"],
+        ["Runs every", cfg.get("every") or "—"],
+        ["Data set", cfg.get("dataset")],
+    ]
+    if spec is not None and spec.description:
+        facts.insert(3, ["About the type", spec.description])
+    return facts
+
+
+def _fit_facts(store, meta):
+    if meta is None:
+        return []
+    test = meta.get("test") or {}
+    facts = [
+        ["Fitted", f"{when(meta.get('fitted_at'), store.tz)} on {meta.get('fitted_on')}, "
+                   f"generation {meta.get('generation')}"],
+        ["Training rows", f"{int(meta.get('training_rows') or 0):,}"],
+    ]
+    period = meta.get("training_period") or []
+    if len(period) == 2:
+        facts.append(["Training part", f"{when(period[0], store.tz)} – {when(period[1], store.tz)}"])
+    if test:
+        facts.append(["Test part", f"{test.get('dataset')}: {when((test.get('period') or [None])[0], store.tz)}"
+                                   f" – {when((test.get('period') or [None, None])[-1], store.tz)}, "
+                                   f"{int(test.get('samples') or 0):,} samples"])
+        facts.append(["Evaluated", when(test.get("evaluated_at"), store.tz)])
+    lib = meta.get("versions") or {}
+    if lib:
+        facts.append(["Libraries", ", ".join(f"{k} {v}" for k, v in lib.items())])
+    return facts
+
+
+def model_detail(store, model_id, jobs=None):
+    """
+    ``api/models/models/<id>``: config, state, history, the full cell grid
+    and what can be done with it. Raises StoreError for an unknown model.
+    """
+    jobs = list_jobs(store.jobs_dir) if jobs is None else jobs
+    store.ensure_uid(model_id)
+    cfg, errors = store.load_model(model_id)
+    if cfg is None:
+        raise StoreError(errors or {"": f"no model {model_id!r}"})
+    cfg = dict(cfg, id=model_id)
+    ds_id = cfg.get("dataset") or ""
+    ds_cfg, ds_errors = store.load_dataset(ds_id)
+    usable_ds = ds_cfg if ds_cfg is not None and not ds_errors else None
+    state = store.model_state(model_id)
+    meta = store.meta(model_id) if store.artifact_path(model_id) else None
+    busy = _busy(jobs, model_id)
+    running = "a job for this model is queued or running"
+
+    # Train / retrain on the current data set.
+    if usable_ds is not None:
+        own = model_compat(store, model_id, ds_id)
+    else:
+        missing = f"data set {ds_id} " + ("does not exist" if ds_cfg is None else "has errors")
+        own = {"port": {"ok": False, "blocked": [missing], "warnings": []},
+               "retrain": {"ok": False, "blocked": [missing], "warnings": []}}
+    retrain = own["retrain"]
+    train_ok = retrain["ok"] and not busy and not errors
+    train_reason = (running if busy else "the model's config has errors" if errors
+                    else "; ".join(retrain["blocked"]))
+
+    # Port / retrain on another version of the lineage.
+    targets = []
+    if ds_cfg is not None:
+        for other in store.lineages().get(ds_cfg.get("lineage") or ds_id, []):
+            if other == ds_id or not store.is_frozen(other):
+                continue
+            ocfg, _ = store.load_dataset(other)
+            c = model_compat(store, model_id, other)
+            targets.append({"id": other, "version": int((ocfg or {}).get("version") or 0),
+                            "port": c["port"], "retrain": c["retrain"]})
+
+    last_job = None
+    mine = _model_jobs(jobs, model_id)
+    if mine:
+        last_job = job_row(store, max(mine, key=lambda j: j.get("created") or ""))
+
+    pairs = _metric_pairs(store, cfg, usable_ds, meta)
+    test = (meta or {}).get("test") or {}
+    actions = {
+        "edit": _allowed(not busy, running),
+        "train": {"ok": train_ok, "reason": "" if train_ok else train_reason,
+                  "label": "Retrain" if meta else "Train",
+                  "warnings": retrain["warnings"]},
+        "port": _allowed(bool(targets) and not busy and not errors,
+                         running if busy else "the model's config has errors" if errors
+                         else "no other built version of this lineage"),
+        "duplicate": _allowed(not errors, "the model's config has errors"),
+        "delete": _allowed(not busy, running),
+    }
+    doc = {
+        "id": model_id,
+        "uid": cfg.get("uid"),
+        "name": cfg.get("name") or model_id,
+        "config": cfg,
+        "errors": [f"{k}: {v}" if k else v for k, v in errors.items()],
+        "dataset": {"id": ds_id, "name": (ds_cfg or {}).get("name") or ds_id,
+                    "exists": ds_cfg is not None},
+        "state": state["state"],
+        "state_label": _state_text(state, ds_id),
+        "obsolete": bool(state.get("obsolete")),
+        "changed": bool(state.get("changed")),
+        "reason": state.get("reason"),
+        "active": bool(cfg.get("active")),
+        "job": _job_text(jobs, model_id),
+        "facts": _model_facts(store, cfg, meta),
+        "fit": _fit_facts(store, meta),
+        "inputs": _inputs_view(store, cfg, usable_ds),
+        "columns": _target_columns(store, usable_ds) if usable_ds else {"horizons": [], "channels": []},
+        "metrics": pairs,
+        "overlaps": bool(test.get("overlaps_training")),
+        "test_elsewhere": (test.get("dataset") if test and test.get("dataset") != ds_id else None),
+        "history": _history_rows(store, meta),
+        "targets": targets,
+        "last_job": last_job,
+        "actions": actions,
+    }
+    doc["page_version"] = version_of(doc)
+    return doc
+
+
+def _model_form_args(store, body):
+    """``(mode, model_id, ds_id)``; raises StoreError."""
+    mode = body.get("as") or "new"
+    if mode not in MODEL_FORM_MODES:
+        raise StoreError({"": f"unknown form mode {mode!r}"})
+    if mode == "edit":
+        model_id = body.get("from")
+        if not model_id:
+            raise StoreError({"": "an edit form needs the model it edits"})
+        return mode, model_id, store.model(model_id).get("dataset")
+    ds_id = body.get("dataset")
+    if not ds_id:
+        raise StoreError({"dataset": "a new model needs a data set"})
+    return mode, None, ds_id
+
+
+def model_form_options(store, ds_cfg):
+    """What the model form's pickers offer."""
+    from app.models.registry import describe_all
+    offered = schema.offered_features(ds_cfg)
+    labels = {schema.channel_key(c): channel_label(store, c.get("node"), c.get("field"))
+              for c in ds_cfg.get("channels") or ()}
+    copyable = []
+    for model_id in store.model_ids():
+        try:
+            mcfg = read_json(store.model_path(model_id)) or {}
+        except (json.JSONDecodeError, OSError):
+            continue
+        copyable.append({"value": model_id,
+                         "label": f"{mcfg.get('name') or model_id} · "
+                                  f"{_type_label(mcfg.get('model'))} · {mcfg.get('dataset')}"})
+    copyable.sort(key=lambda c: c["label"].lower())
+    return {
+        "types": describe_all(),
+        "target_modes": [{"value": k, "label": v} for k, v in TARGET_MODE_LABELS.items()],
+        "channels": [{"value": k, "label": labels.get(k, k)} for k in offered["channels"]],
+        "lags": [{"value": k, "label": k} for k in offered["lags"]],
+        "calendar": [{"value": k, "label": CALENDAR_LABELS.get(k, k)} for k in offered["calendar"]],
+        "copyable": copyable,
+    }
+
+
+def _form_hints(store, mode, model_id, resolved, ds_cfg):
+    """What the form says beyond errors: whether it can be trained, and what an edit does."""
+    from app.models.compat import check
+    hints = {}
+    if all(resolved.get(k) is not None for k in ("model", "inputs", "params")):
+        draft = dict(resolved, id=model_id or "new")
+        try:
+            blocked = check(draft, None, ds_cfg, has_data=True)["retrain"]["blocked"]
+        except (ValueError, KeyError, TypeError):
+            blocked = []            # a parameter error, already shown next to it
+        blocked = [b for b in blocked if "unavailable" not in b and "unknown model type" not in b]
+        if blocked:
+            hints["inputs"] = "it can be saved, but not trained: " + "; ".join(blocked)
+    if mode == "edit" and store.artifact_path(model_id):
+        from app.models.store import fitted_config_differs
+        meta = store.meta(model_id) or {}
+        if fitted_config_differs(resolved, meta):
+            hints[""] = ("these changes differ from what the model was fitted with: it is marked "
+                         "“changed since training” until it is retrained")
+    return hints
+
+
+def model_form(store, body):
+    """
+    ``POST api/models/models/resolve``: the model form's helper.
+
+    Body: ``{"as": "new" | "edit", "dataset" (new), "from" (edit), "copy"
+    (new: copy type, parameters, target mode, options and every from this
+    model, never its inputs), "draft", "touched", "options"}``. Without a
+    ``draft`` the form is opening: the starting draft is resolved and
+    returned.
+    """
+    from app.models.registry import MODELS
+    mode, model_id, ds_id = _model_form_args(store, body)
+    ds_cfg, ds_errors = store.load_dataset(ds_id or "")
+    if ds_cfg is None:
+        raise StoreError({"dataset": f"no data set {ds_id!r}"})
+    if ds_errors:
+        raise StoreError({"dataset": f"{ds_id} has errors; fix it first"})
+    draft = body.get("draft")
+    touched = body.get("touched")
+    if draft is None:
+        touched = []
+        if mode == "edit":
+            draft = {k: copy.deepcopy(v) for k, v in store.model(model_id).items()
+                     if k not in ("id", "uid")}
+        else:
+            draft = {"name": "", "dataset": ds_id}
+            if body.get("copy"):
+                draft.update(schema.copy_settings(store.model(body["copy"])))
+                draft["active"] = False
+    elif not isinstance(draft, dict):
+        raise StoreError({"": "the draft must be an object"})
+    if touched is not None and not isinstance(touched, list):
+        raise StoreError({"": "touched must be a list of paths, or null"})
+    draft = dict(draft, dataset=ds_id)
+    result = schema.resolve_model(draft, touched, specs=MODELS, dataset_cfg=ds_cfg)
+    if not body.get("draft") and not draft.get("name"):
+        result["errors"].pop("name", None)      # a new form opens without complaining
+    result["hints"].update(_form_hints(store, mode, model_id, result["resolved"], ds_cfg))
+    result.update({"as": mode, "from": model_id, "dataset": {"id": ds_id,
+                   "name": ds_cfg.get("name") or ds_id}})
+    if body.get("options"):
+        result["options"] = model_form_options(store, ds_cfg)
+    return result
+
+
+def save_model_form(store, body):
+    """
+    ``POST api/models/models`` (new) and ``PUT api/models/models/<id>``
+    (edit): save what the form showed. Returns the config; raises StoreError.
+    """
+    mode, model_id, ds_id = _model_form_args(store, body)
+    draft = body.get("draft")
+    if not isinstance(draft, dict):
+        raise StoreError({"": "the draft must be an object"})
+    if mode == "new":
+        ds_cfg, errors = store.load_dataset(ds_id)
+        if ds_cfg is None:
+            raise StoreError({"dataset": f"no data set {ds_id!r}"})
+        allowed = _add_allowed(store, ds_id, ds_cfg, errors)
+        if not allowed["ok"]:
+            raise StoreError({"dataset": allowed["reason"]})
+    return store.save_model(dict(draft, dataset=ds_id), model_id)

@@ -1,6 +1,7 @@
 """
 Offline checks for the Models backend (app/models/, designs/model-design.md,
-build steps 1-5) and its API routes (app/api/models.py, build step 6).
+build steps 1-5) and its API routes (app/api/models.py, build steps 6
+and 8).
 
 Run from the repository root::
 
@@ -829,11 +830,13 @@ def test_compat_and_training():
         obs = synthetic(days=10)
         v1 = _trained_world(store, obs)
         m = store.save_model({"name": "Persist", "dataset": v1["id"], "model": "persistence"})
-        check("model config resolved with every default",
-              m == {"id": "persist", "name": "Persist", "dataset": v1["id"], "model": "persistence",
-                    "params": {}, "target_mode": "level",
-                    "inputs": {"channels": "all", "lags": "all", "calendar": "all"},
-                    "options": {}, "active": False, "every": "15min"}, m)
+        check("model config resolved with every default, and a uid",
+              dict(m, uid=None) == {"id": "persist", "uid": None, "name": "Persist",
+                                    "dataset": v1["id"], "model": "persistence",
+                                    "params": {}, "target_mode": "level",
+                                    "inputs": {"channels": "all", "lags": "all", "calendar": "all"},
+                                    "options": {}, "active": False, "every": "15min"}
+              and schema.UID_RE.match(m["uid"]), m)
         check("untrained", store.model_state("persist")["state"] == "untrained")
         meta = training.train(store, "persist", now="2026-12-01T00:00:00Z")
         st = store.model_state("persist")
@@ -927,9 +930,13 @@ def test_compat_and_training():
         check("never between lineages", not r["port"]["ok"] and not r["retrain"]["ok"])
 
         dup = store.duplicate_model("persist")
-        check("duplicate copies config and artifact, not the live tally",
+        check("duplicate copies config and artifact, not the live tally; a new uid",
               store.model_state(dup["id"])["state"] == "trained"
-              and not os.path.exists(store.live_path(dup["id"])))
+              and not os.path.exists(store.live_path(dup["id"]))
+              and dup["uid"] != store.model("persist")["uid"] and schema.UID_RE.match(dup["uid"]))
+        check("a model saved again keeps its uid",
+              store.save_model(dict(store.model("persist"), uid="000000000000"), "persist")["uid"]
+              == store.model("persist")["uid"] != "000000000000")
         check("a data set with models cannot be deleted",
               raises(lambda: store.delete_dataset(v3["id"]), StoreError))
         for mid in store.models_on(v1["id"]):
@@ -1352,6 +1359,225 @@ def test_api_routes():
 
 
 # ---------------------------------------------------------------------- #
+#  Step 8: the Models tab's routes                                        #
+# ---------------------------------------------------------------------- #
+def test_model_routes():
+    section("API routes (models: registry, table, detail, form, jobs, port dialog)")
+    try:
+        import flask  # noqa: F401
+    except ImportError:
+        check("flask installed (API checks skipped)", True)
+        return
+    from app.models import jobs as jobs_mod
+    root = tmp_root()
+    try:
+        store = ModelStore(root, DEVICES)
+        queue = JobQueue(store, context={"root": ROOT})
+        runtime = _FakeRuntime()
+        client = _api_client(root, store, queue, runtime)
+        obs = synthetic(days=10)
+        v1 = store.create_dataset(base_draft(), None)
+        draft_ds = store.create_dataset(base_draft(name="Not built"), None)
+
+        r = client.get("/api/models/registry")
+        types = {t["type"]: t for t in r.get_json()["types"]}
+        check("registry: every type, with availability and parameters",
+              types["persistence"]["available"] and types["seasonal_persistence"]["params"][0]["name"]
+              == "period" and types["ridge"]["available"] == available("sklearn"), types)
+
+        r = client.get(f"/api/models/models?dataset={draft_ds['id']}")
+        body = r.get_json()
+        check("table of an unbuilt data set: empty, Add model greyed out with the reason",
+              r.status_code == 200 and body["rows"] == [] and not body["actions"]["add"]["ok"]
+              and "build it first" in body["actions"]["add"]["reason"], body)
+        r = client.post("/api/models/models", json={"dataset": draft_ds["id"],
+                                                    "draft": {"name": "X", "model": "persistence"}})
+        check("... and the API refuses a model on it", r.status_code == 400
+              and "dataset" in r.get_json()["errors"], r.get_json())
+        check("table needs a data set", client.get("/api/models/models").status_code == 400)
+        check("table of an unknown data set: 404",
+              client.get("/api/models/models?dataset=nope-v1").status_code == 404)
+
+        build(store, v1["id"], FileSource(obs), now="2026-12-01T00:00:00Z")
+        body = client.get(f"/api/models/models?dataset={v1['id']}").get_json()
+        check("table of a built data set: Add model allowed, columns = targets x horizons",
+              body["actions"]["add"]["ok"] and body["columns"]["horizons"] == ["15min", "1h", "6h"]
+              and [c["key"] for c in body["columns"]["channels"]]
+              == ["ble_in.Temperature", "ble_in.Humidity"]
+              and body["columns"]["channels"][0]["label"] == "Inside · Temperature", body["columns"])
+
+        # -- the form -------------------------------------------------------- #
+        r = client.post("/api/models/models/resolve", json={"as": "new", "dataset": v1["id"],
+                                                            "options": True})
+        body = r.get_json()
+        check("form opens with defaults, without complaining about the empty name",
+              r.status_code == 200 and body["resolved"]["every"] == "15min"
+              and body["resolved"]["inputs"] == {"channels": "all", "lags": "all", "calendar": "all"}
+              and "name" not in body["errors"] and "model" in body["errors"], body)
+        opts = body["options"]
+        check("form options: types, offered inputs with labels",
+              any(t["type"] == "hist_gbm" for t in opts["types"])
+              and {"value": "ble_out.Temperature", "label": "Outside · Temperature"} in opts["channels"]
+              and [l["value"] for l in opts["lags"]] == ["0", "15min", "1h"]
+              and opts["calendar"][0]["label"] == "hour of day (local)", opts)
+        r = client.post("/api/models/models/resolve", json={
+            "as": "new", "dataset": v1["id"], "touched": ["model"],
+            "draft": {"name": "S", "model": "seasonal_persistence", "params": {"alpha": 1.0}}})
+        body = r.get_json()
+        check("a new type starts from its own parameters (the old type's are dropped)",
+              body["resolved"]["params"] == {"period": "24h"} and not body["errors"], body)
+        check("... and the form says it could not be trained (24h is not a lag)",
+              "24h" in body["hints"].get("inputs", ""), body["hints"])
+        r = client.post("/api/models/models/resolve", json={
+            "as": "new", "dataset": v1["id"], "touched": None,
+            "draft": {"name": "S", "model": "persistence", "params": {"alpha": 1.0},
+                      "inputs": {"channels": ["nope.x"], "lags": "all", "calendar": "all"},
+                      "every": "7min"}})
+        errors = r.get_json()["errors"]
+        check("errors by path: unknown parameter, input not offered, every",
+              "params.alpha" in errors and "inputs.channels" in errors and "every" in errors, errors)
+
+        # -- create, train ------------------------------------------------------ #
+        r = client.post("/api/models/models", json={
+            "dataset": v1["id"], "train": True,
+            "draft": {"name": "Persist", "model": "persistence"}})
+        body = r.get_json()
+        m = body.get("model") or {}
+        check("create: saved with a uid, training queued",
+              r.status_code == 200 and schema.UID_RE.match(m.get("uid") or "")
+              and body["job"]["kind"] == "train" and body["job"]["label"] == "Train persist", body)
+        r = client.post("/api/models/models/persist/train")
+        check("a second train while one is queued: 409", r.status_code == 409)
+        row = client.get(f"/api/models/models?dataset={v1['id']}").get_json()["rows"][0]
+        check("table row: untrained, job queued, no metrics yet",
+              row["state"] == "untrained" and row["job"] == "Train queued" and row["metrics"] is None
+              and row["inputs"] == 4 * 3 + 2, row)
+
+        body = client.get("/api/models/jobs?scope=data").get_json()
+        check("the Data tab's strip has no training jobs, but says one is waiting",
+              body["jobs"] == [] and body["elsewhere"] and "Models tab" in body["elsewhere"]["text"]
+              and body["elsewhere"]["queued"] == 1, body)
+        body = client.get("/api/models/jobs?scope=models").get_json()
+        check("the Models tab's strip has it", [j["kind"] for j in body["jobs"]] == ["train"]
+              and body["elsewhere"] is None, body)
+        check("an unknown scope: 400", client.get("/api/models/jobs?scope=x").status_code == 400)
+        check("no scope: every job", len(client.get("/api/models/jobs").get_json()["jobs"]) == 1)
+
+        _finish_jobs(queue)
+        training.train(store, "persist", now="2026-12-01T00:00:00Z")
+        row = client.get(f"/api/models/models?dataset={v1['id']}").get_json()["rows"][0]
+        mt = row["metrics"] or {}
+        check("trained: overall, per horizon and per channel as test / live",
+              row["state"] == "trained" and isinstance(mt["overall"]["test"], float)
+              and mt["overall"]["live"] is None and set(mt["per_horizon"]) == {"15min", "1h", "6h"}
+              and set(mt["per_channel"]) == {"ble_in.Temperature", "ble_in.Humidity"}, row)
+        d = client.get("/api/models/models/persist").get_json()
+        check("detail: cell grid, history, facts, Retrain allowed",
+              d["metrics"]["cells"]["ble_in.Humidity"]["6h"]["test"] > 0
+              and d["history"][0]["text"].startswith("Trained on")
+              and d["actions"]["train"]["ok"] and d["actions"]["train"]["label"] == "Retrain"
+              and not d["actions"]["port"]["ok"] and any(k == "Uid" for k, _ in d["facts"])
+              and d["inputs"]["features"] == 14, d["actions"])
+        check("detail of an unknown model: 404", client.get("/api/models/models/nope").status_code == 404)
+
+        # -- edit, duplicate, copy settings ------------------------------------ #
+        edit = client.post("/api/models/models/resolve", json={"as": "edit", "from": "persist"}
+                           ).get_json()
+        check("edit form opens with the config, without id and uid",
+              edit["resolved"]["name"] == "Persist" and "uid" not in edit["resolved"], edit["resolved"])
+        changed = dict(edit["resolved"], target_mode="delta")
+        r = client.post("/api/models/models/resolve", json={
+            "as": "edit", "from": "persist", "draft": changed, "touched": ["target_mode"]})
+        check("... a change to a fitted field: the form says what it means",
+              "changed since training" in r.get_json()["hints"].get("", ""), r.get_json()["hints"])
+        r = client.put("/api/models/models/persist", json={"draft": changed})
+        check("edit saved; the model is 'changed since training', its uid kept",
+              r.status_code == 200 and "retrain" in r.get_json()["message"]
+              and r.get_json()["model"]["uid"] == m["uid"]
+              and client.get("/api/models/models/persist").get_json()["changed"], r.get_json())
+        r = client.post("/api/models/models/persist/duplicate", json={"name": "Persist B"})
+        dup = r.get_json().get("model") or {}
+        check("duplicate: immediate, a new id and uid, trained",
+              dup.get("id") == "persist_b" and dup.get("uid") != m["uid"]
+              and store.model_state("persist_b")["state"] == "trained", r.get_json())
+        r = client.post("/api/models/models/resolve", json={"as": "new", "dataset": v1["id"],
+                                                            "copy": "persist"})
+        res = r.get_json()["resolved"]
+        check("copy settings: type, target mode, every; inputs start at all",
+              res["model"] == "persistence" and res["target_mode"] == "delta" and res["name"] == ""
+              and res["inputs"]["channels"] == "all" and not res["active"], res)
+        write_json(store.model_path("hand"), {"id": "hand", "name": "By hand", "dataset": v1["id"],
+                                              "model": "persistence", "params": {},
+                                              "target_mode": "level",
+                                              "inputs": {"channels": "all", "lags": "all",
+                                                         "calendar": "all"},
+                                              "options": {}, "active": False, "every": "15min"})
+        client.get(f"/api/models/models?dataset={v1['id']}")
+        check("a hand-written model gets its uid when the tab lists it",
+              schema.UID_RE.match(store.model("hand").get("uid") or ""), store.model("hand"))
+
+        # -- a new version: the port dialog ------------------------------------- #
+        d2 = store.derive(v1["id"], "version")
+        d2["inputs"]["lags"] = ["0", "15min"]
+        v2 = store.create_dataset(d2, as_="version", base_id=v1["id"])
+        build(store, v2["id"], FileSource(obs), now="2026-12-01T00:00:00Z")
+        detail = client.get(f"/api/models/datasets/{v2['id']}").get_json()
+        rows = {r["id"]: r for r in detail["parent"]["models"]}
+        check("port dialog: per model, port and retrain checked against the new version",
+              set(rows) == {"persist", "persist_b", "hand"}
+              and not rows["persist"]["compat"]["port"]["ok"]
+              and rows["persist"]["compat"]["retrain"]["ok"]
+              and rows["hand"]["compat"]["port"]["ok"], rows["persist"]["compat"])
+        r = client.post("/api/models/models/persist/port", json={"to": v2["id"]})
+        check("port refused with the reason (lag 1h is gone)", r.status_code == 400
+              and "1h" in r.get_json()["error"], r.get_json())
+        r = client.post("/api/models/models/hand/port", json={"to": v2["id"],
+                                                              "delete_when_empty": v1["id"]})
+        check("an untrained model is ported at once",
+              r.status_code == 200 and store.model("hand")["dataset"] == v2["id"]
+              and os.path.exists(store.dataset_path(v1["id"])), r.get_json())
+        r = client.post("/api/models/models/persist/retrain",
+                        json={"to": v2["id"], "delete_when_empty": v1["id"]})
+        job = r.get_json().get("job") or {}
+        check("retrain on the new version: a job, labelled with the version",
+              r.status_code == 200 and job.get("to") == v2["id"]
+              and job["label"] == f"Retrain persist on {v2['id']}", r.get_json())
+        r = client.post("/api/models/models/persist_b/retrain",
+                        json={"to": v2["id"], "delete_when_empty": v1["id"]})
+        queued = {j["model"]: j for j in queue.list() if j["state"] == "queued"}
+        # Run the two jobs as the child would, one after the other.
+        first = queued["persist"]
+        first["state"] = "running"
+        write_json(queue.path(first["id"]), first)
+        out = jobs_mod.execute(first, store, None, lambda f, msg: None)
+        check("after the first move, the old version still has a model: kept",
+              store.model("persist")["dataset"] == v2["id"] and out.get("deleted") is False
+              and store.meta("persist")["history"][-1].get("from") == v1["id"], out)
+        _finish_jobs(queue)
+        out = jobs_mod.execute(queued["persist_b"], store, None, lambda f, msg: None)
+        check("after the last move, the old version is deleted",
+              out.get("deleted") is True and not os.path.exists(store.dataset_path(v1["id"])), out)
+        d = client.get("/api/models/models/persist").get_json()
+        check("retrained there: trained on v2, generation 2, no longer 'changed'",
+              d["state"] == "trained" and "generation 2" in d["history"][0]["text"]
+              and not d["changed"], d["history"])
+
+        # -- delete -------------------------------------------------------------- #
+        client.post("/api/models/models/hand/train")
+        r = client.delete("/api/models/models/hand")
+        check("a model with a queued job is not deleted", r.status_code == 409)
+        _finish_jobs(queue)
+        r = client.delete("/api/models/models/hand")
+        check("delete", r.status_code == 200 and "hand" not in store.model_ids())
+        runtime.running = False
+        r = client.post("/api/models/models/persist/train")
+        check("without a runtime: train answers 503 models_runtime",
+              r.status_code == 503 and r.get_json()["feature"] == "models_runtime")
+    finally:
+        shutil.rmtree(root, ignore_errors=True)
+
+
+# ---------------------------------------------------------------------- #
 #  Optional: against real InfluxDB                                       #
 # ---------------------------------------------------------------------- #
 def test_influx_live():
@@ -1394,7 +1620,7 @@ def main():
     tests = [test_durations, test_catalog, test_resolve, test_hash_and_lineage, test_store,
              test_sources, test_validity, test_builder, test_build_files, test_framing,
              test_metrics, test_estimators, test_compat_and_training, test_jobs,
-             test_api_routes]
+             test_api_routes, test_model_routes]
     if "--influx" in sys.argv:
         tests.append(test_influx_live)
     for test in tests:

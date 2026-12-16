@@ -308,3 +308,23 @@ button.info:hover, button.info[aria-expanded="true"] { border-color: #aaa; color
 .strip-legend .key.short { background: #8a6d2e; }
 .notice dl.facts { margin-top: 8px; font-size: 0.95em; }
 .notice dl.facts dd { color: var(--text); }
+
+/* Data and Models tabs (build steps 7-8) */
+.tab-link { font-size: 0.85em; color: #9ab; text-decoration: none; }
+.tab-link:hover { text-decoration: underline; }
+.detail a, .section-note a { color: #9ab; }
+.view-toggle { display: inline-flex; gap: 4px; margin-right: 8px; }
+.table-scroll { overflow-x: auto; }
+table.models-table td, table.models-table th { white-space: nowrap; }
+table.grid td.metric, table.grid th.metric { text-align: right; font-variant-numeric: tabular-nums; }
+table.grid td.metric.overall { font-weight: 600; }
+table.grid td.metric.sum, table.grid tr.summary-row td { color: #bbb; background: #1c1c1c; }
+table.grid td.muted { color: var(--muted); }
+table.cell-grid { width: auto; }
+.badge.model-trained { border-color: var(--green-dim); color: var(--green); }
+.badge.model-ported { border-color: #3d5a6a; color: #8fc3dc; }
+.badge.model-unavailable, .badge.error { border-color: #5a2f2d; color: var(--red); }
+.badge.muted { color: var(--faint); }
+.check.unavailable { color: var(--faint); cursor: not-allowed; }
+.type-note { margin: 0 0 6px 80px; }
+.detail > dl.facts { font-size: 0.85em; }

@@ -8,6 +8,9 @@ nothing here knows that: a script can call them directly.
 
     train(store, id)          fit on the training part of the model's data
                               set: fit() the first time, retrain() after.
+                              With ``dataset=`` another version of the
+                              lineage: fit there and move the model to it
+                              (the port dialog's "retrain").
                               Adopts the data set's scaler, bumps the
                               generation, recomputes test metrics, resets
                               the live tally.
@@ -35,7 +38,7 @@ from app.models.framing import (feature_specs, frame, samples, scale_x, scale_y,
                                 target_specs, training_period, unscale_y)
 from app.models.registry import MODELS
 from app.models.schema import format_time
-from app.models.store import ARTIFACT_FILES, write_json
+from app.models.store import ARTIFACT_FILES, FITTED_FIELDS, write_json
 
 
 class TrainingError(Exception):
@@ -127,13 +130,18 @@ def _blocked(result, action):
         raise TrainingError(f"cannot {action}: " + "; ".join(result["blocked"]))
 
 
-def train(store, model_id, *, progress=None, now=None):
-    """Fit (first time) or retrain a model on its current data set. Returns meta."""
+def train(store, model_id, *, dataset=None, progress=None, now=None):
+    """
+    Fit (first time) or retrain a model on its current data set, or on
+    ``dataset``, another version of its lineage, which it then moves to.
+    The config is only changed once the fit has succeeded. Returns meta.
+    """
     progress = progress or (lambda f, m: None)
     now = schema.parse_time(now) if now is not None else schema.now_utc()
     cfg = store.model(model_id)
     spec = MODELS.get(cfg["model"])
-    ds_id = cfg["dataset"]
+    ds_id = dataset or cfg["dataset"]
+    moved_from = cfg["dataset"] if ds_id != cfg["dataset"] else None
     progress(0.05, f"loading {ds_id}")
     ds_cfg, info, segments_df = _dataset(store, ds_id)
     old_meta = store.meta(model_id) if store.artifact_path(model_id) else None
@@ -159,6 +167,7 @@ def train(store, model_id, *, progress=None, now=None):
     estimator = load_artifact(store, model_id) if old_meta else None
     same_inputs = old_meta is not None and \
         [f["name"] for f in old_meta.get("features") or ()] == [f["name"] for f in features] \
+        and old_meta.get("type") == cfg["model"] \
         and old_meta.get("target_mode") == cfg["target_mode"] \
         and old_meta.get("params") == cfg["params"]
     if estimator is not None and same_inputs and hasattr(estimator, "retrain"):
@@ -178,6 +187,8 @@ def train(store, model_id, *, progress=None, now=None):
         "params": copy.deepcopy(cfg["params"]),
         "target_mode": cfg["target_mode"],
         "options": copy.deepcopy(cfg.get("options") or {}),
+        # The config fields the fit used, to tell "changed since training".
+        "config": {k: copy.deepcopy(cfg.get(k)) for k in FITTED_FIELDS},
         "inputs": selection,
         "features": features,
         "targets": targets,
@@ -194,11 +205,17 @@ def train(store, model_id, *, progress=None, now=None):
     progress(0.8, "evaluating on the test part")
     meta["test"] = _test_block(estimator, meta, ds_id, ds_cfg, segments_df,
                                parts["test"], tz, now, store, overlaps=False)
-    meta["history"].append({"action": action, "dataset": ds_id,
-                            "generation": meta["generation"],
-                            "at": format_time(now, store.tz)})
+    entry = {"action": action, "dataset": ds_id, "generation": meta["generation"],
+             "at": format_time(now, store.tz)}
+    if moved_from:
+        entry["from"] = moved_from
+    meta["history"].append(entry)
     save_artifact(store, model_id, estimator)
     write_json(store.meta_path(model_id), meta)
+    if moved_from:
+        cfg = store.model(model_id)
+        cfg["dataset"] = ds_id
+        write_json(store.model_path(model_id), cfg)
     # The live tally belongs to one set of weights: a new fit starts it over.
     write_json(store.live_path(model_id), {"generation": meta["generation"],
                                            "cells": {}, "pending": []})
