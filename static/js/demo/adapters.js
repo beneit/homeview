@@ -597,7 +597,12 @@ export async function series(params) {
   const defaultRange = plots.default_range || "-24h";
 
   const fields = String(params.fields || "").split(",").map((f) => f.trim()).filter(Boolean);
-  if (!fields.length) throw new ApiError("give at least one field, e.g. ?fields=Temperature", { status: 400 });
+  // Variables and model outputs (?signals=): the demo has none until the
+  // export provides them (model design, build step 14); each comes back empty.
+  const wantedSignals = String(params.signals || "").split(",").map((t) => t.trim()).filter(Boolean);
+  if (!fields.length && !wantedSignals.length) {
+    throw new ApiError("give at least one field, e.g. ?fields=Temperature", { status: 400 });
+  }
   const bad = fields.filter((f) => !FIELD.test(f));
   if (bad.length) throw new ApiError(`not a field name: ${bad.join(", ")}`, { status: 400 });
   let points = Number(params.points || plots.target_max_points || 1500);
@@ -626,7 +631,7 @@ export async function series(params) {
   const until = Math.min(to, ctx.now);              // nothing from the future
 
   const wantedNodes = new Set(String(params.nodes || "").split(",").map((n) => n.trim()).filter(Boolean));
-  const nodes = ctx.w.series.nodes.filter((n) => !wantedNodes.size || wantedNodes.has(n.node));
+  const nodes = fields.length ? ctx.w.series.nodes.filter((n) => !wantedNodes.size || wantedNodes.has(n.node)) : [];
   const out = await Promise.all(nodes.map(async (node) => {
     const device = ctx.w.devices[node.node];
     let agg = Math.floor(span / points);
@@ -704,6 +709,7 @@ export async function series(params) {
     },
     fields,
     series: out,
+    signals: Object.fromEntries(wantedSignals.map((t) => [t, {}])),
   };
 }
 

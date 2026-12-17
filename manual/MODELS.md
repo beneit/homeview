@@ -172,9 +172,9 @@ and running them again.
 A variable binds short **aliases** to signals (a sensor, another variable, a
 model output), optionally adds named **params**, and computes one or more
 **outputs** from them. Each output is a signal of its own
-(`var:living_dt.dt`) and can be used in a data set (input or target) or in
-another variable. (Plotting variables and model outputs in the dashboard
-comes with a later step.)
+(`var:living_dt.dt`) and can be used in a data set (input or target), in
+another variable, or plotted in the dashboard (see "In the dashboard"
+below).
 
 ```json
 {
@@ -246,6 +246,30 @@ Every trained model offers its predictions as signals, named
   them are *stranded*: they keep their built data, but cannot be rebuilt and
   their models cannot be activated until a new version removes the channel
   or replaces it (*Replace with…* in the data set form).
+
+### In the dashboard
+
+Variables and model outputs are plotted like sensor fields, with nothing to
+configure in `dashboard.json`:
+
+- **Group by** (a `"by": "unit"` panel) adds them to the group of their
+  unit: a variable in °C joins the temperature plot, a `bool` variable gets
+  a *Yes/no* group of its own. Model outputs join in the target view only.
+- The **series** picker (a `"by": "series"` panel) lists them after the
+  sensors, marked **ƒ** (variables) and **◆** (model outputs), including the
+  issued view and a model's `.std` output.
+
+A **variable** is computed for the plot when it is drawn, from its inputs at
+the plot's resolution, each held by its `max_gap`; nothing is stored. Editing
+it redraws its whole history. On a coarse range (a month) a nonlinear formula
+is applied to averaged inputs: the line is a picture, not the exact values.
+
+A **model output** is drawn at its target time, in the colour of the device
+it forecasts, so the forecast lies over the line it predicts. On a relative
+range (*1D*, *1W* …) it runs **past now**: the x axis then reaches the last
+forecast point and a dotted line marks now. A pause in the predictions (the
+model was off) breaks the line. Untrained models are not listed; a model
+that is off still shows what it predicted while it ran.
 
 ---
 
@@ -377,7 +401,8 @@ python -m app.models.dataset <id> --build
 # Offline checks, no database or hardware needed
 python3 util/models_test.py        # data sets, training, metrics, routes
 python3 util/variables_test.py     # formulas, variables, model outputs as signals
-python3 util/execution_test.py     # ticks, skips, the live tally, the forecast
+python3 util/execution_test.py     # ticks, skips, the live tally, the forecast,
+                                   # variables and forecasts in the dashboard
 ```
 
 ---
@@ -397,6 +422,12 @@ it reads.
 **The live column stays "—".** A prediction has to come true first: the
 shortest horizon after activation, plus one tick. The longest horizons fill
 in last.
+
+**A variable or a forecast is missing from the dashboard.** An untrained
+model is not offered; Group by shows the target view only (the issued view
+and `.std` are in the series picker); a variable over a deleted input shows
+its reason above the plots. The list of signals is read when the tab opens:
+switch tabs once after adding a variable or training a model.
 
 **"Edited after build".** You changed a data field of a built data set by
 hand. Revert it, or keep it as a new version (both in the Data tab).

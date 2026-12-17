@@ -22,6 +22,16 @@
  * is every numeric field in devices.json, derived ones included -- nothing
  * in dashboard.json lists it. In every panel a device has the same colour,
  * and a field its own line style.
+ *
+ * Formula variables (ƒ) and model outputs (◆) come from api/signals and are
+ * plotted like fields (designs/variables-design.md, "Dashboard"): grouped
+ * by unit, and in the series picker after the sensors. The server computes
+ * them (api/series ?signals=): a variable is evaluated over the window, a
+ * model output is drawn at its target time, so a forecast lies over the
+ * actual it predicts, in that device's colour, and runs past now. The x axis
+ * then ends at the last forecast point (window.view_stop), with a line at
+ * now. Unit groups take the target view only; the issued view and a
+ * model's own standard error (.std) are in the series picker.
  */
 import * as api from "../api.js";
 import * as ui from "../ui.js";
@@ -103,8 +113,52 @@ function plottable(devices) {
   return out;
 }
 
+/**
+ * Formula variables and model outputs as plottable entries (api/signals).
+ * `node` is the colour key: a variable's own, or for a model output the
+ * device it forecasts (so a forecast has the actual's colour). `field` is
+ * the line-style key. Untrained models have nothing to draw and are left
+ * out; outputs that do not resolve, too.
+ */
+function signalEntries(doc) {
+  const groupLabels = Object.fromEntries(((doc && doc.groups) || []).map((g) => [g.value, g.label]));
+  const out = [];
+  for (const s of (doc && doc.signals) || []) {
+    if (s.error || (s.kind !== "var" && s.kind !== "model") || s.state === "untrained") continue;
+    const ref = s.ref;
+    let color = `var:${ref.var}`;
+    let style = ref.output;
+    let unitGroup = true;
+    if (s.kind === "model") {
+      // "<target channel>+<horizon>[.std]": a sensor target is "node.field".
+      const target = ref.output.replace(/\.std$/, "").replace(/\+[^+]*$/, "");
+      const varTarget = target.match(/^var:([^.]+)\./);
+      color = varTarget ? `var:${varTarget[1]}` : target.startsWith("model:") ? `model:${ref.model}` : target.split(".")[0];
+      style = `${s.text}`;
+      unitGroup = ref.view !== "issued" && !ref.output.endsWith(".std");
+    }
+    out.push({
+      signal: s.text,
+      kind: s.kind,
+      node: color,
+      field: style,
+      name: s.label,
+      legend: s.label,
+      unit: s.group || "",
+      groupLabel: groupLabels[s.group || ""],
+      derived: true,
+      unitGroup,
+      step: s.group === "bool" || s.group === "onoff",
+    });
+  }
+  return out;
+}
+
+const KIND_PREFIX = { var: "ƒ ", model: "◆ " };
+
 /** "Temperature (C)"; just "C" when the unit is not in the dictionary, "(no unit)" without one. */
 function groupLabel(entry) {
+  if (entry.groupLabel) return entry.groupLabel;
   if (!entry.unit) return "(no unit)";
   return entry.quantity && entry.quantity !== entry.unit ? `${entry.quantity} (${entry.unit})` : entry.unit;
 }
@@ -115,9 +169,9 @@ function groupLabel(entry) {
  * the golden angle, so an installation with more devices than the colourway
  * has colours still gets one colour per device.
  */
-function deviceColors(devices, colorway) {
+function deviceColors(devices, colorway, extra = []) {
   const colors = {};
-  Object.keys(devices || {}).forEach((node, index) => {
+  [...Object.keys(devices || {}), ...extra].forEach((node, index) => {
     colors[node] = index < colorway.length
       ? colorway[index]
       : `hsl(${Math.round(((index - colorway.length) * 137.508) % 360)}, 60%, 62%)`;
@@ -142,9 +196,13 @@ function deviceColors(devices, colorway) {
 function resolvePanel(panel, entries) {
   const by = panel.by || "field";
 
+  const sensors = entries.filter((e) => !e.signal);
+
   if (by === "unit") {
+    const grouped = entries.filter((e) => !e.signal || e.unitGroup);
     const groups = new Map();
-    for (const entry of entries) if (!groups.has(entry.unit)) groups.set(entry.unit, groupLabel(entry));
+    // Sensors first, so a unit they share keeps the sensors' label.
+    for (const entry of grouped) if (!groups.has(entry.unit)) groups.set(entry.unit, groupLabel(entry));
     const options = [...groups].map(([value, label]) => ({ label, value }))
       .sort((a, b) => a.label.localeCompare(b.label));
     const choice = groups.has(panel.default) ? panel.default : (options[0] || {}).value;
@@ -156,14 +214,19 @@ function resolvePanel(panel, entries) {
       view: (unit) => ({
         title: groups.get(unit) || "",
         unit: unit || "",
-        pairs: entries.filter((e) => e.unit === unit),
+        pairs: grouped.filter((e) => e.unit === unit),
       }),
     };
   }
 
   if (by === "series") {
-    const options = entries.map((e) => ({ label: `${e.name} · ${e.field}`, value: { node: e.node, field: e.field } }))
-      .sort((a, b) => a.label.localeCompare(b.label));
+    // Sensors, then variables, then model outputs, each sorted by label.
+    const byLabel = (a, b) => a.label.localeCompare(b.label);
+    const options = [
+      ...sensors.map((e) => ({ label: `${e.name} · ${e.field}`, value: { node: e.node, field: e.field } })).sort(byLabel),
+      ...["var", "model"].flatMap((k) => entries.filter((e) => e.kind === k)
+        .map((e) => ({ label: `${KIND_PREFIX[k]}${e.legend}`, value: { signal: e.signal } })).sort(byLabel)),
+    ];
     return {
       kind: "search",
       label: panel.title || "Series",
@@ -172,10 +235,12 @@ function resolvePanel(panel, entries) {
       options,
       choice: (options[0] || {}).value || null,
       view: (pick) => {
-        const entry = pick && entries.find((e) => e.node === pick.node && e.field === pick.field);
+        const entry = pick && (pick.signal
+          ? entries.find((e) => e.signal === pick.signal)
+          : sensors.find((e) => e.node === pick.node && e.field === pick.field));
         if (!entry) return { title: "", unit: "", pairs: [] };
         return {
-          title: `${entry.name} · ${entry.field}`,
+          title: entry.signal ? entry.legend : `${entry.name} · ${entry.field}`,
           unit: entry.unit,
           pairs: [entry],
         };
@@ -185,11 +250,11 @@ function resolvePanel(panel, entries) {
 
   const fixed = (field) => ({
     title: panel.selectable ? field || "" : panel.title || field,
-    unit: panel.selectable ? (entries.find((e) => e.field === field) || {}).unit || "" : panel.unit || "",
-    pairs: entries.filter((e) => e.field === field),
+    unit: panel.selectable ? (sensors.find((e) => e.field === field) || {}).unit || "" : panel.unit || "",
+    pairs: sensors.filter((e) => e.field === field),
   });
   if (!panel.selectable) return { kind: null, choice: panel.field, view: fixed };
-  const names = [...new Set(entries.map((e) => e.field))].sort((a, b) => a.localeCompare(b));
+  const names = [...new Set(sensors.map((e) => e.field))].sort((a, b) => a.localeCompare(b));
   return {
     kind: "select",
     label: "Field",
@@ -219,10 +284,12 @@ function lineStyleOrder(pairs) {
 async function buildPlots(cfg, devices) {
   const presets = cfg.presets || [];
   const defaultRange = cfg.default_range || "-24h";
-  const template = await loadTemplate();
+  const [template, signalDoc] = await Promise.all([loadTemplate(), loadSignals()]);
   const colorway = (template && template.layout && template.layout.colorway) || [];
-  const entries = plottable(devices);
-  const colors = deviceColors(devices, colorway);
+  const signals = signalEntries(signalDoc);
+  const entries = [...plottable(devices), ...signals];
+  const colors = deviceColors(devices, colorway,
+    [...new Set(signals.map((e) => e.node))].filter((key) => !(devices || {})[key]));
 
   // The one shared range: {mode: "relative", value} or {mode: "absolute", start, stop}.
   let range = { mode: "relative", value: defaultRange };
@@ -319,11 +386,16 @@ async function buildPlots(cfg, devices) {
       panels.forEach((panel, index) => window.Plotly.react(plotEls[index], [], layoutFor(panel, null, template)));
       return;
     }
-    // Only the devices some panel shows, and the union of their fields.
-    const params = {
-      fields: [...new Set(pairs.map((p) => p.field))].join(","),
-      nodes: [...new Set(pairs.map((p) => p.node))].join(","),
-    };
+    // Only the devices some panel shows, and the union of their fields;
+    // variables and model outputs by their text form.
+    const fieldPairs = pairs.filter((p) => !p.signal);
+    const params = {};
+    if (fieldPairs.length) {
+      params.fields = [...new Set(fieldPairs.map((p) => p.field))].join(",");
+      params.nodes = [...new Set(fieldPairs.map((p) => p.node))].join(",");
+    }
+    const wantedSignals = [...new Set(pairs.filter((p) => p.signal).map((p) => p.signal))];
+    if (wantedSignals.length) params.signals = wantedSignals.join(",");
     if (range.mode === "absolute") Object.assign(params, { start: range.start, stop: range.stop });
     else params.range = range.value;
 
@@ -336,7 +408,13 @@ async function buildPlots(cfg, devices) {
       return;
     }
     if (mine !== requestNo) return;           // a newer range or pick was asked for meanwhile
-    ui.showBanner(errorBox, data.series.filter((s) => s.error).map((s) => `${s.name}: ${s.error}`));
+    const signalData = data.signals || {};
+    const signalErrors = wantedSignals.filter((t) => signalData[t] && signalData[t].error)
+      .map((t) => `${(signals.find((e) => e.signal === t) || {}).legend || t}: ${signalData[t].error}`);
+    ui.showBanner(errorBox, [
+      ...data.series.filter((s) => s.error).map((s) => `${s.name}: ${s.error}`),
+      ...signalErrors,
+    ]);
 
     const byNode = Object.fromEntries(data.series.map((s) => [s.node, s]));
     startInput.value = data.window.input_start;
@@ -349,12 +427,14 @@ async function buildPlots(cfg, devices) {
       const several = fieldOrder.length > 1;
       const traces = [];
       for (const pair of shown) {
-        const line = (byNode[pair.node] || { fields: {} }).fields[pair.field];
-        if (!line) continue;
+        const line = pair.signal
+          ? signalData[pair.signal]
+          : (byNode[pair.node] || { fields: {} }).fields[pair.field];
+        if (!line || !line.t) continue;
         traces.push({
           type: "scattergl",
           mode: "lines",
-          name: several ? `${pair.name} · ${pair.field}` : pair.name,
+          name: pair.signal ? pair.legend : several ? `${pair.name} · ${pair.field}` : pair.name,
           x: line.t,
           y: line.v,
           line: {
@@ -393,10 +473,33 @@ function layoutFor(panel, window_, template) {
   };
   if (template) layout.template = template;
   if (window_) {
-    layout.xaxis.range = [window_.start, window_.stop];
-    layout.xaxis.uirevision = `${window_.start}|${window_.stop}`;
+    // A forecast runs past now: the axis then ends at its last point, and a
+    // dotted line marks now.
+    const stop = window_.view_stop || window_.stop;
+    layout.xaxis.range = [window_.start, stop];
+    layout.xaxis.uirevision = `${window_.start}|${stop}`;
+    if (window_.view_stop) {
+      layout.shapes = [{
+        type: "line", xref: "x", yref: "paper", x0: window_.stop, x1: window_.stop, y0: 0, y1: 1,
+        line: { dash: "dot", width: 1, color: "rgba(255, 255, 255, 0.4)" },
+      }];
+    }
   }
   return layout;
+}
+
+/**
+ * Formula variables and model outputs for the pickers. Without them (the
+ * Models runtime is not configured, or the request fails) the dashboard
+ * shows the sensors as before.
+ */
+async function loadSignals() {
+  try {
+    return await api.get("signals");
+  } catch (e) {
+    console.warn(`dashboard: no variables or model outputs (${ui.errorText(e)})`);
+    return null;
+  }
 }
 
 let templatePromise = null;

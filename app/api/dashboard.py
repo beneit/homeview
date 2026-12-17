@@ -34,7 +34,7 @@ import pandas as pd
 import pytz
 from flask import Blueprint, request
 
-from app.api.common import fail, ok, requires, services
+from app.api.common import fail, ok, requires, services, unavailable
 from app.devices.fields import KIND_ONOFF
 # The InfluxDB client is imported where it is used, not here, so that the
 # demo export (app/demo/export.py) can import this module's pure functions
@@ -379,14 +379,17 @@ def step_series(query_api, org, bucket, fields, win, local_tz, interface):
 #  Routes                                                                #
 # ---------------------------------------------------------------------- #
 @bp.route("/series")
-@requires("influx")
 def series():
     """
     Time series for the plots.
 
     Query parameters:
-        fields  comma-separated field names (required)
+        fields  comma-separated field names
         nodes   comma-separated device keys to query (default: every device)
+        signals comma-separated formula variables and model outputs, in their
+                text form (``var:living_dt.dt``,
+                ``model:living_gbm.nRF52_3.Temperature+1h``, ``…[issued]``)
+                (at least one of fields and signals is required)
         range   relative range ('-24h', '0' or 'all' for everything), or
         start, stop   absolute bounds (naive = local time, or with Z/offset)
         points  target number of points per line (default from config)
@@ -396,6 +399,12 @@ def series():
     field the device records on change only, and every on/off field, comes
     as ``{t, v, step: true}``: never aggregated, reduced to its changes,
     with the value in force at the window's start.
+
+    ``signals`` come back as ``{text: {t, v, step?} | {error} | {}}``
+    (``app/signals/series.py``): formula variables evaluated over the
+    window, model outputs at their target time. With a relative range a
+    forecast reaches past now; ``window.view_stop`` is then where the x
+    axis should end (the last forecast point), and ``window.stop`` is now.
     """
     svc = services()
     plots_cfg = svc.dash_cfg.get("plots") or {}
@@ -403,11 +412,17 @@ def series():
     default_range = plots_cfg.get("default_range", "-24h")
 
     fields = [f.strip() for f in request.args.get("fields", "").split(",") if f.strip()]
-    if not fields:
+    texts = [t.strip() for t in request.args.get("signals", "").split(",") if t.strip()]
+    if not fields and not texts:
         return fail("give at least one field, e.g. ?fields=Temperature")
     bad = [f for f in fields if not _FIELD_RE.match(f)]
     if bad:
         return fail(f"not a field name: {', '.join(bad)}")
+    if texts:
+        from app.signals.series import parse_signals
+        _, problem = parse_signals(texts)
+        if problem:
+            return fail(problem)
 
     try:
         points = int(request.args.get("points") or plots_cfg.get("target_max_points", 1500))
@@ -431,11 +446,21 @@ def series():
             return fail(f"range must look like -24h, -7d or 0, got {value!r}")
         store = {"mode": "relative", "value": value}
 
-    query_api = svc.influx_client.query_api()
+    # Sensor fields are read here, signals through the data source
+    # (InfluxDB live; the tests give a FileSource): each needs its own.
+    source = None
+    if texts:
+        from app.api.variables import signal_source
+        source = signal_source()
+        if source is None or svc.model_store is None:
+            return unavailable("influx")
+    if fields and not svc.feature_ok("influx"):
+        return unavailable("influx")
+    query_api = svc.influx_client.query_api() if fields or svc.feature_ok("influx") else None
     win = resolve_window(
         store, default_range,
-        earliest_fn=lambda: query_earliest_utc(query_api, svc.influx_org,
-                                               svc.device_config))
+        earliest_fn=(lambda: query_earliest_utc(query_api, svc.influx_org, svc.device_config))
+        if query_api is not None else None)
 
     # Every device, not only the sensors: a plug's power and a remote's
     # battery are plotted like any reading. The frontend picks the
@@ -444,6 +469,8 @@ def series():
     wanted = {n.strip() for n in request.args.get("nodes", "").split(",") if n.strip()}
     out = []
     for node, cfg in svc.device_config.items():
+        if not fields:
+            break
         if wanted and node not in wanted:
             continue
         bucket = cfg.get("bucket")
@@ -474,7 +501,18 @@ def series():
             entry["error"] = str(e)
         out.append(entry)
 
-    return ok(window=window_strings(win, local_tz), fields=fields, series=out)
+    window = window_strings(win, local_tz)
+    signals = {}
+    if texts:
+        from app.signals.series import signal_series
+        drawn = signal_series(svc.model_store, source, texts, win["abs_start"], win["abs_stop"],
+                              points=points, now=win["abs_stop"] if store["mode"] == "relative"
+                              else None, ahead=store["mode"] == "relative", tz=svc.timezone)
+        signals = drawn["signals"]
+        window["signals_aggregate_seconds"] = drawn["aggregate_seconds"]
+        if drawn["ahead_stop"]:
+            window["view_stop"] = drawn["ahead_stop"]
+    return ok(window=window, fields=fields, series=out, signals=signals)
 
 
 def _latest_value(svc, bucket, field, lookback):

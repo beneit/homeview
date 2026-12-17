@@ -4,7 +4,8 @@ Offline checks for execution (designs/model-design.md, Step 3; build step
 feature vector and skip reasons, predictions and the batch write, maturing
 and the live tally, generations, levels with the issued view injected
 between them, and the routes and documents that show it (last run,
-Activate, the forecast, all models, model-output values).
+Activate, the forecast, all models, model-output values), and variables
+and model outputs in the dashboard's api/series (build step 12).
 
 Run from the repository root::
 
@@ -496,9 +497,137 @@ def test_influx_sink():
           and "issued_at=1i" in line and line.endswith(" 1791702000"), line)
 
 
+# ---------------------------------------------------------------------- #
+#  The dashboard (build step 12)                                         #
+# ---------------------------------------------------------------------- #
+def test_dashboard_series():
+    section("Dashboard: variables and model outputs in api/series")
+    from app.signals import series as sseries
+    check("plot step: the aggregation window rounded up to a step that divides model every",
+          sseries.plot_step(3600, 1500) == 10 and sseries.plot_step(86400, 1500) == 60
+          and sseries.plot_step(7 * 86400, 1500) == 600 and sseries.plot_step(10 ** 9, 10)
+          == sseries.STEPS[-1])
+    check("signals: sensors are refused (they go through fields and nodes)",
+          sseries.parse_signals(["ble_in.Temperature"])[1] is not None
+          and sseries.parse_signals(["var:x.y", "model:m.a.T+1h[issued]"])[1] is None
+          and sseries.parse_signals(["var:x"])[1] is not None)
+    root = tmp_root()
+    try:
+        store, obs, ds = _world(root)
+        m = _trained(store, ds["id"])
+        store.set_active(m["id"], True)
+        src = FileSource(obs)
+        ex = Executor(store, src, MemorySink(src))
+        ticks = [T + pd.Timedelta(minutes=15 * i) for i in range(4)] + \
+                [T + pd.Timedelta(minutes=120 + 15 * i) for i in range(5)]
+        for t in ticks:
+            ex.tick(t)
+        pts = {(p["tags"]["horizon"], p["time"]): p["fields"]["ble_in.Temperature"]
+               for p in ex.sink.points if p["measurement"] == m["id"]}
+        dt = vt._var(store, {
+            "name": "Inside vs outside",
+            "inputs": [{"alias": "inside", "node": "ble_in", "field": "Temperature"},
+                       {"alias": "outside", "node": "ble_out", "field": "Temperature"}],
+            "outputs": [{"name": "dt", "expr": "inside - outside", "unit": "°C"},
+                        {"name": "warm", "expr": "dt > 10", "unit": "bool"}]})
+        resid = vt._var(store, {
+            "name": "Residual",
+            "inputs": [{"alias": "actual", "node": "ble_in", "field": "Temperature"},
+                       {"alias": "forecast", "model": m["id"], "uid": m["uid"],
+                        "output": "ble_in.Temperature+15min"}],
+            "outputs": [{"name": "r", "expr": "actual - forecast", "unit": "°C"}]})
+        base = f"model:{m['id']}.ble_in.Temperature"
+        texts = [f"var:{dt['id']}.dt", f"var:{dt['id']}.warm", f"var:{resid['id']}.r",
+                 f"{base}+15min", f"{base}+1h", f"{base}+1h[issued]", "var:gone.x",
+                 "model:nobody.ble_in.Temperature+1h"]
+        now = ticks[-1] + pd.Timedelta(seconds=30)
+        start = T - pd.Timedelta("1h")
+        tz = "Europe/Berlin"
+        local = lambda ts: ts.tz_convert(tz).strftime("%Y-%m-%d %H:%M:%S")      # noqa: E731
+        r = sseries.signal_series(store, src, texts, start, now, points=360, now=now,
+                                  ahead=True, tz=tz)
+        s = r["signals"]
+        check("one grid for the window: 4 h at about 360 points -> 60 s",
+              r["aggregate_seconds"] == 60, r["aggregate_seconds"])
+        line = s[f"var:{dt['id']}.dt"]
+        label = T + pd.Timedelta("30min")
+        i = line["t"].index(local(label))
+        bin_ = lambda node: obs[node][(obs[node]["field"] == "Temperature")               # noqa: E731
+                                      & (pd.to_datetime(obs[node]["time"]) < label)].iloc[-1]["value"]
+        check("a formula variable, evaluated on the leaves held at the plot's grid",
+              abs(line["v"][i] - (bin_("ble_in") - bin_("ble_out"))) < 1e-3
+              and line["t"][0] > local(start) and "step" not in line, (line["v"][i],))
+        check("... the last bin, still filling, is drawn at now, not after it",
+              line["t"][-1] == local(now), line["t"][-1])
+        check("a yes/no output is a step line", s[f"var:{dt['id']}.warm"].get("step") is True)
+        target = T + pd.Timedelta("1h")
+        line = s[f"{base}+1h"]
+        check("a model output at its target time: the +1h prediction made at T is drawn at T + 1h",
+              line["v"][line["t"].index(local(target))] == round(pts[("1h", target)], 4))
+        check("... and reaches past now with a relative range (the forecast)",
+              line["t"][-1] == local(ticks[-1] + pd.Timedelta("1h")) and line["t"][-1] > local(now))
+        check("... the x axis ends at the furthest forecast point",
+              r["ahead_stop"] == local(ticks[-1] + pd.Timedelta("1h")), r["ahead_stop"])
+        line = s[f"{base}+15min"]
+        check("a pause in the predictions breaks the line (a null) instead of bridging it",
+              None in line["v"] and line["v"][0] is not None, line["v"])
+        issued = s[f"{base}+1h[issued]"]
+        check("the issued view: the +1h prediction made at T is drawn at T, and nothing after now",
+              issued["v"][issued["t"].index(local(T))] == round(pts[("1h", target)], 4)
+              and issued["t"][-1] <= local(now))
+        res = s[f"var:{resid['id']}.r"]
+        check("a variable over a model output (a residual) has values while the model ran",
+              any(v is not None for v in res["v"]) and res["t"][-1] <= local(now))
+        check("a deleted variable and an unknown model give an error each, the rest still draws",
+              "deleted" in s["var:gone.x"]["error"]
+              and "deleted" in s["model:nobody.ble_in.Temperature+1h"]["error"])
+        stop = T + pd.Timedelta("150min")
+        r = sseries.signal_series(store, src, [f"{base}+1h"], start, stop, points=360, now=now,
+                                  ahead=False, tz=tz)
+        check("an absolute range: nothing after its end, the axis is not widened",
+              r["signals"][f"{base}+1h"]["t"][-1] <= local(stop) and r["ahead_stop"] is None)
+        r = sseries.signal_series(store, src, [f"var:{dt['id']}.dt"], T - pd.Timedelta("3d"),
+                                  T + pd.Timedelta("100d"), points=100, now=T + pd.Timedelta("100d"),
+                                  tz=tz)
+        check("a window past the data: the line stops where the data does (no trailing nulls)",
+              r["signals"][f"var:{dt['id']}.dt"]["v"][-1] is not None)
+
+        try:
+            import flask  # noqa: F401
+        except ImportError:
+            check("flask installed (route checks skipped)", True)
+            return
+        from flask import Flask
+        from app import api
+        svc = api.Services(dashboard_config={"timezone": tz}, device_config=DEVICES,
+                           automation_store=mt._ConfigDir(root), root=root, assets_dir=root,
+                           model_store=store, model_jobs=None, model_runtime=mt._FakeRuntime(),
+                           signal_source=src)
+        app = Flask(__name__)
+        api.register(app, svc)
+        client = app.test_client()
+        from urllib.parse import urlencode
+        q = urlencode({"signals": f"{texts[0]},{base}+1h", "start": local(start),
+                       "stop": local(stop)})
+        r = client.get(f"/api/series?{q}")
+        j = r.get_json()
+        check("route: signals without fields, no InfluxDB client needed (the source answers)",
+              r.status_code == 200 and j["series"] == [] and j["signals"][texts[0]]["v"]
+              and j["signals"][f"{base}+1h"]["v"] and "view_stop" not in j["window"], j)
+        check("route: neither fields nor signals is a 400",
+              client.get("/api/series").status_code == 400)
+        check("route: a sensor in signals is a 400",
+              client.get("/api/series?signals=ble_in.Temperature").status_code == 400)
+        r = client.get(f"/api/series?fields=Temperature&{q}")
+        check("route: sensor fields still need InfluxDB (503)", r.status_code == 503
+              and r.get_json()["feature"] == "influx")
+    finally:
+        shutil.rmtree(root, ignore_errors=True)
+
+
 def main():
     tests = [test_ticks, test_skips, test_cache, test_levels, test_scheduler,
-             test_routes_and_docs, test_influx_sink]
+             test_routes_and_docs, test_influx_sink, test_dashboard_series]
     for test in tests:
         try:
             test()
