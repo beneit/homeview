@@ -72,7 +72,7 @@ def model_outputs():
     store, error = _store()
     if error:
         return error
-    return ok(**views.model_outputs_doc(store))
+    return ok(**views.model_outputs_doc(store, signal_source()))
 
 
 @bp.route("/variables/<var_id>")

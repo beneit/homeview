@@ -87,6 +87,9 @@ const ROUTES = {
   modelRetrain:          { live: "api/models/models/{id}/retrain",     method: "POST", demo: null },
   modelPort:             { live: "api/models/models/{id}/port",        method: "POST", demo: null },
   modelDuplicate:        { live: "api/models/models/{id}/duplicate",   method: "POST", demo: null },
+  modelActive:           { live: "api/models/models/{id}/active",      method: "POST", demo: null },
+  modelForecast:         { live: "api/models/forecast",                demo: adapter("modelForecast") },
+  modelAll:              { live: "api/models/all",                     demo: adapter("modelAll") },
   modelJobRestart:       { live: "api/models/jobs/{id}/restart",       method: "POST", demo: null },
   modelJobDismiss:       { live: "api/models/jobs/{id}/dismiss",       method: "POST", demo: null },
   // Variables tab (designs/variables-design.md). Every change needs the server.

@@ -665,8 +665,8 @@ class ModelStore:
     def set_active(self, model_id, active):
         """
         Deactivating is never refused. Activating is, for a model whose
-        inputs would close a cycle of models, or whose data set is stranded
-        (a model output it reads was deleted).
+        inputs would close a cycle of models, whose data set is stranded
+        (a model output it reads was deleted), or that is untrained.
         """
         with self._lock:
             cfg = self.model(model_id)
@@ -682,6 +682,9 @@ class ModelStore:
                                                self.build_info(cfg["dataset"]))
                     if views.is_stranded(self, cfg["dataset"], flags):
                         raise StoreError({"dataset": f"{cfg['dataset']} is {views.STRANDED}"})
+                if self.artifact_path(model_id) is None:
+                    raise StoreError({"active": "train it first: an untrained model has "
+                                                "nothing to predict with"})
             cfg["active"] = bool(active)
             write_json(self.model_path(model_id), cfg)
             return cfg

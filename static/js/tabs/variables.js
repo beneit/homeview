@@ -198,7 +198,8 @@ export async function mount(container) {
           h("tbody", null, m.outputs.map((o) => h("tr", null,
             h("td", null, o.label, o.unit_display ? h("span", { class: "unit" }, ` ${o.unit_display}`) : null),
             h("td", { class: "meta" }, h("code", null, o.text)),
-            h("td", { class: "meta" }, o.value_text || o.reason || "—")))))
+            h("td", { class: o.value_text ? "value" : "meta", title: o.value_text ? "" : (o.reason || "") },
+              o.value_text || o.reason || "—")))))
         : h("div", { class: "empty section-note" }, "No outputs: its data set is missing or has no targets."),
       (m.used_by.variables.length || m.used_by.datasets.length)
         ? h("div", { class: "meta" }, "Used by: ",

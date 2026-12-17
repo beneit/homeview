@@ -1236,6 +1236,14 @@ export async function modelModel(params) {
   throw new ApiError(`no model ${params.id}`, { status: 404 });
 }
 
+export async function modelForecast(params) {
+  throw new ApiError(`no data set ${params.dataset}`, { status: 404 });
+}
+
+export async function modelAll() {
+  return { ok: true, models: [], active: 0, runtime: { executing: false }, version: "demo" };
+}
+
 /* ------------------------------------------------------------------ *
  *  Variables tab                                                      *
  * ------------------------------------------------------------------ *

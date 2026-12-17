@@ -76,6 +76,8 @@
     "models": {
         "job_niceness": 10,
         "query_timeout_sec": 300,
-        "query_chunk": "7d"
+        "query_chunk": "7d",
+        "execution": false,
+        "tick_delay_sec": 5
     }
 }

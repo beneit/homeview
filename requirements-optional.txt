@@ -2,4 +2,5 @@
 # A device whose package is missing is logged once and stays unreachable; the
 # rest of the app runs.  pip install -r requirements-optional.txt
 python-kasa>=0.7      # Tapo smart bulbs (app/devices/tapo/)
-scikit-learn          # planned: model features (the Models tab)
+scikit-learn          # the Models tab: ridge and gradient-boosting models
+pyarrow               # the Models tab: built data sets as parquet (else a gzipped pickle)

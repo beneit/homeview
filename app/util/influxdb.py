@@ -259,3 +259,39 @@ def delete_measurement(client, org, bucket, measurement):
             return False
         raise
     return True
+
+
+def ensure_bucket(client, org, bucket):
+    """Create ``bucket`` if it does not exist yet (``<prefix>_models`` on the
+    first prediction). Returns True when it was created."""
+    api = client.buckets_api()
+    if api.find_bucket_by_name(bucket) is not None:
+        return False
+    api.create_bucket(bucket_name=bucket, org=org)
+    logging.info(f"Created bucket {bucket}")
+    return True
+
+
+def write_points(client, org, bucket, points):
+    """
+    One batch write (a model tick's predictions).
+
+    Args:
+        points: ``[{"measurement", "tags": {}, "time": tz-aware, "fields": {}}]``.
+
+    Raises:
+        Whatever the client raises: the caller records it as the run's error.
+    """
+    records = []
+    for p in points:
+        point = Point(p["measurement"]).time(p["time"].to_pydatetime()
+                                             if hasattr(p["time"], "to_pydatetime")
+                                             else p["time"], WritePrecision.S)
+        for tag, value in (p.get("tags") or {}).items():
+            point = point.tag(tag, str(value))
+        for field, value in p["fields"].items():
+            point = point.field(field, value)
+        records.append(point)
+    if records:
+        client.write_api(write_options=SYNCHRONOUS).write(bucket=bucket, org=org, record=records)
+    return len(records)

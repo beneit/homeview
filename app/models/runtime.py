@@ -2,9 +2,18 @@
 The models runtime inside the webservice (designs/model-design.md, "Where
 the work runs").
 
-For now (build step 5) it only hands queued jobs to the job runner; the
-prediction ticks arrive with build step 8. It is a single daemon thread that
-wakes every few seconds.
+A single daemon thread that wakes every few seconds to hand queued jobs to
+the job runner, and runs the **prediction ticks** (build step 11) on the
+wall clock: at each aligned time ``t`` where an active model is due, a few
+seconds after ``t`` (``models.tick_delay_sec`` in dashboard.json, so the
+last bin before ``t`` has been recorded), it calls
+:meth:`app.models.execution.Executor.tick`. The work of a tick lives there;
+this file only decides when.
+
+**No backfill.** The first tick is the first due time after start-up (or
+after the first model is activated). A tick that could not run within
+``TICK_GRACE`` seconds of its time (the machine was asleep, a tick took
+far too long) is skipped, not caught up.
 
 **Single instance.** The runtime takes an exclusive lock on
 ``data/models/runtime.lock``. A second webservice (started by hand next to
@@ -17,10 +26,13 @@ stale lock behind.
 import logging
 import os
 import threading
+import time
 
 logger = logging.getLogger(__name__)
 
 POLL_SECONDS = 3.0
+TICK_DELAY = 5.0        # seconds after t before the tick for t runs
+TICK_GRACE = 300.0      # a tick later than this after its time is skipped
 
 
 class LockError(Exception):
@@ -80,17 +92,28 @@ class ModelRuntime:
     Args:
         store (ModelStore): the files.
         queue (JobQueue): the job runner.
+        executor (app.models.execution.Executor): runs the prediction ticks;
+            None for a runtime that only runs jobs (the tests).
         poll_seconds (float): how often queued jobs are looked for.
+        tick_delay (float): seconds after a tick's time before it runs.
+        clock (callable): epoch seconds now (``time.time``).
     """
 
-    def __init__(self, store, queue, poll_seconds=POLL_SECONDS):
+    def __init__(self, store, queue, executor=None, poll_seconds=POLL_SECONDS,
+                 tick_delay=TICK_DELAY, clock=time.time):
         self.store = store
         self.queue = queue
+        self.executor = executor
         self.poll_seconds = poll_seconds
+        self.tick_delay = float(tick_delay)
+        self.clock = clock
         self.lock = FileLock(store.lock_path)
         self._thread = None
         self._stop = threading.Event()
         self._wake = threading.Event()
+        self._last = None           # epoch seconds: ticks up to here are done or skipped
+        self.last_tick = None       # the last tick's report
+        self.last_error = None
 
     @property
     def running(self):
@@ -111,7 +134,8 @@ class ModelRuntime:
         self._thread = threading.Thread(target=self._loop, name="models-runtime",
                                         daemon=True)
         self._thread.start()
-        logger.info("Models runtime started")
+        logger.info("Models runtime started" +
+                    ("" if self.executor else " (jobs only, no prediction ticks)"))
         return True
 
     def wake(self):
@@ -126,11 +150,69 @@ class ModelRuntime:
         self.queue.stop()
         self.lock.release()
 
+    def status(self):
+        """For the Models tab: is execution running, and the last tick."""
+        last = self.last_tick or {}
+        return {"executing": self.running and self.executor is not None,
+                "last_tick": last.get("t"), "last_tick_seconds": last.get("seconds"),
+                "last_error": self.last_error}
+
+    # ------------------------------------------------------------------ #
+    #  Ticks                                                             #
+    # ------------------------------------------------------------------ #
+    def step(self, now=None):
+        """
+        Run the tick that is due at ``now`` (epoch seconds), if any.
+
+        Returns:
+            float | None: seconds until the next tick should run (None:
+            no active model).
+        """
+        if self.executor is None:
+            return None
+        now = self.clock() if now is None else now
+        if self._last is None:
+            self._last = now - self.tick_delay
+        nxt = self.executor.next_tick(self._last)
+        if nxt is None:
+            # Nothing active: ticks start from now once something is.
+            self._last = now - self.tick_delay
+            return None
+        if now < nxt + self.tick_delay:
+            return nxt + self.tick_delay - now
+        if now - nxt > TICK_GRACE:
+            logger.warning(f"Models: skipped the ticks up to {now - self.tick_delay:.0f} "
+                           f"(the tick at {nxt} is {now - nxt:.0f} s late)")
+            self._last = now - self.tick_delay
+            return 0.0
+        from app.models.schema import from_epoch
+        try:
+            report = self.executor.tick(from_epoch(nxt))
+            self.last_tick = report
+            self.last_error = report.get("write_error")
+            if report["ran"] or report["skipped"]:
+                logger.info(f"Models tick {report['t']}: {len(report['ran'])} ran, "
+                            f"{len(report['skipped'])} skipped, {report['points']} points, "
+                            f"{report['seconds']} s")
+        except Exception as e:
+            logger.error(f"Models tick at {nxt}: {e}", exc_info=True)
+            self.last_error = str(e)
+        self._last = nxt
+        return 0.0
+
     def _loop(self):
         while not self._stop.is_set():
             try:
                 self.queue.poll()
             except Exception as e:
                 logger.error(f"Models runtime: {e}", exc_info=True)
-            self._wake.wait(self.poll_seconds)
-            self._wake.clear()
+            wait = self.poll_seconds
+            try:
+                until = self.step()
+                if until is not None:
+                    wait = max(0.0, min(wait, until))
+            except Exception as e:
+                logger.error(f"Models runtime (ticks): {e}", exc_info=True)
+            if wait > 0:
+                self._wake.wait(wait)
+                self._wake.clear()

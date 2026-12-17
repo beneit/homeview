@@ -182,13 +182,45 @@ def variable_detail(store, var_id, source, now=None):
 # ---------------------------------------------------------------------- #
 #  Model outputs (read-only)                                             #
 # ---------------------------------------------------------------------- #
-def model_outputs_doc(store):
+def model_output_value(catalog, model_id, name, source, *, now=None, reader=None,
+                       tz=mschema.DEFAULT_TZ):
+    """
+    A model output's current value in the target view: the prediction made
+    at ``now - h`` for now, held for 1.5 x the model's ``every`` (the
+    signal's default gap). ``{"value", "reason"}``.
+    """
+    m = catalog.models.get(model_id)
+    if m is None or not m["uid"]:
+        return {"value": None, "reason": "unknown model"}
+    if not m["trained"]:
+        return {"value": None, "reason": "untrained"}
+    ref = {"model": model_id, "uid": m["uid"], "output": name}
+    info = catalog.resolve(ref)
+    gap = info.get("max_gap") or mschema.format_duration(
+        int(1.5 * mschema.parse_duration(m["every"])))
+    leaf = dict(ref, fill="step", max_gap=gap)
+    program = {"inputs": {"value": leaf}, "params": {},
+               "steps": [{"name": "out", "expr": "value"}]}
+    result = live.current(program, "out", source, now=now, catalog=catalog, reader=reader, tz=tz)
+    if result["reason"] and result["reason"].startswith("value: "):
+        result["reason"] = result["reason"][len("value: "):]
+    if result["value"] is None and not m["active"]:
+        result["reason"] = "not running"
+    return result
+
+
+def model_outputs_doc(store, source=None, now=None):
     """
     ``api/variables/model-outputs``: every model's outputs, grouped by
-    model, with its state. Values arrive with execution (model design,
-    build step 11).
+    model, with its state and, for trained models, the current value in the
+    target view (the prediction made ``h`` ago for now).
     """
     catalog = Catalog(store)
+    now = mschema.parse_time(now) if now is not None else mschema.now_utc()
+    reader = None
+    if source is not None:
+        start, stop = live._window(now, live.LIVE_EVERY, live.LIVE_LOOKBACK)
+        reader = live.LeafReader(source, start, stop, live.LIVE_EVERY)
     models = []
     for model_id, m in sorted(catalog.models.items(), key=lambda kv: kv[1]["name"].lower()):
         state = ("active" if m["active"] else "not running") if m["trained"] else "untrained"
@@ -196,12 +228,24 @@ def model_outputs_doc(store):
         for name in m["outputs"]:
             ref = {"model": model_id, "uid": m["uid"], "output": name}
             info = catalog.resolve(ref) if m["uid"] else {"label": name, "unit": ""}
-            outputs.append({"name": name, "text": f"model:{model_id}.{name}",
-                            "label": info.get("label"),
-                            "unit_display": display_unit(raw_unit(info.get("unit"))),
-                            "value_text": None,
-                            "reason": "values arrive once execution runs (not built yet)"
-                            if m["trained"] else "untrained"})
+            row = {"name": name, "text": f"model:{model_id}.{name}",
+                   "label": info.get("label"),
+                   "unit_display": display_unit(raw_unit(info.get("unit"))),
+                   "value": None, "value_text": None, "reason": None}
+            if not m["trained"]:
+                row["reason"] = "untrained"
+            elif source is None:
+                row["reason"] = NO_SOURCE
+            else:
+                try:
+                    result = model_output_value(catalog, model_id, name, source, now=now,
+                                                reader=reader, tz=store.tz)
+                    row["value"] = result["value"]
+                    row["value_text"] = value_text(result["value"], info.get("unit"))
+                    row["reason"] = result["reason"]
+                except Exception as e:      # a dead database must not break the page
+                    row["reason"] = f"could not read the data: {e}"
+            outputs.append(row)
         used = catalog.used_by(model=model_id)
         models.append({"id": model_id, "name": m["name"], "uid": m["uid"],
                        "dataset": m["dataset"], "every": m["every"], "state": state,

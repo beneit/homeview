@@ -1,16 +1,17 @@
 /**
  * Models tab (designs/model-design.md, "The tab, top to bottom" sections
- * 3-4, and "Three tabs"; build step 8).
+ * 3-6, and "Three tabs"; build steps 8 and 11).
  *
  * Top to bottom: the job strip (training and porting; js/tabs/job-strip.js),
  * a data set selector grouped by lineage (linked both ways with the Data
- * tab), the table of the models on the selected data set, and the
- * selected model's detail: configuration, inputs, the full cell grid of
- * test / live metrics, history, and its actions. The forms (add and edit
- * a model, port to another version) are in models-forms.js.
- *
- * Live metrics, last runs, Activate and the forecast come with execution
- * (build step 11); until then their columns show "—".
+ * tab), the table of the models on the selected data set (with whether
+ * each is active and its last run), and the selected model's detail:
+ * Activate / Deactivate, its latest predictions, configuration, inputs,
+ * the full cell grid of test / live metrics, history, and its actions.
+ * Below: the forecast (the last 24 h of a target channel and every active
+ * model's latest prediction at each horizon, with error bars) and the
+ * read-only list of all models. The forms (add and edit a model, port to
+ * another version) are in models-forms.js.
  *
  * Every number arrives display-ready: scaled with the data set's sigma and
  * summarised by the server. This file draws and calls routes.
@@ -38,7 +39,16 @@ const EXPLAIN = {
     "deviation in the data set), so channels in different units compare and 1.0 is about as " +
     "good as always guessing the mean. Lower is better.\n\n" +
     "test / live: on the data set's test part, and on live predictions (from the first " +
-    "matured one; execution comes in a later step). Overall weights every cell equally.",
+    "matured one, decaying with the data set's live half-life). Overall weights every cell " +
+    "equally.\n\nActive models predict at every multiple of their “every” (from 00:00 UTC); " +
+    "Last run says when, or why it skipped (an input with no recent data).",
+  latest: "What the model said at its last run, per target channel and horizon, in the " +
+    "channel's units. ± is one RMS: of the live errors once a prediction in that cell has " +
+    "matured, of the test part before that (or the model's own standard error, if it writes one).",
+  forecast: "The last 24 hours of a target channel (the data set's own resampling) and the " +
+    "latest prediction of every active model on the data set, at each horizon, with ±1 RMS " +
+    "error bars. The dashed line is now.",
+  all: "Every model, on any data set. Click one to open it.",
   cells: "Each cell is one target channel at one horizon, as test / live scaled RMS. The last " +
     "column and row summarise a channel over its horizons and a horizon over the channels; " +
     "the corner is the overall value.",
@@ -107,6 +117,37 @@ function armed(button, confirmLabel, action) {
   };
 }
 
+/** The last run in a table cell: "14:15 ✓", or "14:15 skipped" with the reason. */
+function lastRunCell(run) {
+  if (!run) return h("td", { class: "muted", title: "it has not run yet" }, "—");
+  return h("td", { class: run.ok && !run.reason ? "" : "warn",
+    title: [run.at, run.reason || (run.ok ? `${run.predictions} predictions` : "")].filter(Boolean).join("\n") },
+  run.text);
+}
+
+/** "21.4 ± 0.3". */
+function valueText(cell) {
+  if (!cell || cell.value === null || cell.value === undefined) return "—";
+  const digits = Math.abs(cell.value) >= 100 ? 1 : 2;
+  return cell.error === null || cell.error === undefined
+    ? cell.value.toFixed(digits)
+    : `${cell.value.toFixed(digits)} ± ${cell.error.toFixed(digits)}`;
+}
+
+let templatePromise = null;
+
+/** Plotly's dark template, as the dashboard uses it. */
+function loadTemplate() {
+  if (!templatePromise) {
+    templatePromise = fetch("vendor/plotly_dark.json")
+      .then((r) => (r.ok ? r.json() : null))
+      .catch(() => null);
+  }
+  return templatePromise;
+}
+
+const COLORS = ["#636efa", "#ef553b", "#00cc96", "#ab63fa", "#ffa15a", "#19d3f3", "#ff6692", "#b6e880"];
+
 /** The badges a model's state calls for, in the table and the detail. */
 function stateBadges(m) {
   const out = [badge(m.state_label, `model-${m.state}`, m.reason || "")];
@@ -134,6 +175,9 @@ export async function mount(container) {
     detailVersion: null,
     detail: null,
     table: null,
+    channel: null,
+    forecastVersion: null,
+    allVersion: null,
     pollers: [],
   };
   session = s;
@@ -151,6 +195,10 @@ export async function mount(container) {
   const feedback = h("div", { class: "feedback" });
   const detailBox = h("div");
   const tableHead = h("span", null, "Models");
+  const forecastPicker = h("div", { class: "field-picker" });
+  const forecastNote = h("div", { class: "meta" });
+  const forecastPlot = h("div", { class: "forecast-plot" });
+  const allBox = h("div");
 
   container.append(
     ui.title("📈 Models"),
@@ -158,7 +206,11 @@ export async function mount(container) {
     ui.sectionHead(["Data set", ui.info(EXPLAIN.datasets)], toData),
     dsProblems, selector,
     ui.sectionHead([tableHead, ui.info(EXPLAIN.table)], viewToggle, addModel),
-    formSlot, tableBox, feedback, detailBox);
+    formSlot, tableBox, feedback, detailBox,
+    ui.sectionHead(["Forecast", ui.info(EXPLAIN.forecast)], forecastPicker),
+    forecastNote, forecastPlot,
+    ui.sectionHead(["All models", ui.info(EXPLAIN.all)]),
+    allBox);
 
   const say = (text) => ui.setText(feedback, text || "");
 
@@ -176,6 +228,8 @@ export async function mount(container) {
   /* ---- the data set selector -------------------------------------------- */
   function chooseDataset(id) {
     if (s.dataset !== id) {
+      s.channel = null;
+      s.forecastVersion = null;
       s.model = null;
       s.detail = null;
       s.detailVersion = null;
@@ -199,6 +253,7 @@ export async function mount(container) {
       onclick: async () => {
         chooseDataset(v.id);
         await loadTable(true);
+        await loadForecast(true);
       },
     }, `v${v.version}`, h("span", { class: "chip-state" },
       ` ${v.models} model${v.models === 1 ? "" : "s"}`));
@@ -261,9 +316,9 @@ export async function mount(container) {
       h("td", null, h("span", { class: "name" }, m.name)),
       h("td", null, m.type_label),
       h("td", null, stateBadges(m)),
-      h("td", { title: "Activation comes with execution, in a later step" }, m.active ? "✓" : "—"),
+      h("td", { title: m.active ? "predicting live" : "not running" }, m.active ? "✓" : "—"),
       h("td", null, m.inputs === null ? "—" : String(m.inputs)),
-      h("td", { class: "muted", title: "Predictions start with execution, in a later step" }, m.last_run || "—"),
+      lastRunCell(m.last_run),
       h("td", { class: "metric overall", title: m.overlaps ? "the test part overlaps the period it was fitted on: optimistic" : "" },
         pairText(m.metrics && m.metrics.overall), m.overlaps ? "*" : ""),
       columns.map((c) => h("td", { class: "metric" }, pairText(c.get(m)))));
@@ -455,7 +510,13 @@ export async function mount(container) {
         await refreshAll();
       }));
     }
-    return [h("div", { class: "actions" }, train, edit, port, dup, del), delNote];
+    const activate = actionButton(a.active.label === "Deactivate" ? "⏸ Deactivate" : "⏵ Activate",
+      a.active, "modelActive", "write_config",
+      (b) => act(b, "modelActive", { active: a.active.label !== "Deactivate" }),
+      { title: a.active.label === "Deactivate"
+        ? "Stop predicting live (what uses its outputs goes stale, as with a sensor that stops)"
+        : "Predict live at every multiple of “every”, writing to the predictions bucket" });
+    return [h("div", { class: "actions" }, activate, train, edit, port, dup, del), delNote];
   }
 
   function renderDetail(d) {
@@ -491,6 +552,26 @@ export async function mount(container) {
         "Retrain to apply it; until then the metrics are those of the fitted model."));
     }
     parts.push(actionsRow(d));
+    if (d.last_run && d.last_run.reason) {
+      parts.push(h("div", { class: `notice ${d.last_run.ok ? "warn" : "error"}` },
+        `Last run ${d.last_run.at}: ${d.last_run.ok ? "" : "skipped, "}${d.last_run.reason}`));
+    } else if (d.last_run) {
+      parts.push(h("div", { class: "meta" },
+        `Last run ${d.last_run.at}: ${d.last_run.predictions} predictions.`));
+    } else if (d.active) {
+      parts.push(h("div", { class: "meta" }, "Active: the first predictions come at its next tick."));
+    }
+    if (d.latest) {
+      const hz = d.columns.horizons;
+      parts.push(h("div", { class: "part" }, `Latest predictions (issued ${d.latest.issued_at})`,
+        ui.info(EXPLAIN.latest)),
+      h("div", { class: "table-scroll" }, h("table", { class: "grid compact" },
+        h("thead", null, h("tr", null, h("th", null, "Channel"), hz.map((x) => h("th", { class: "metric" }, `+${x}`)))),
+        h("tbody", null, d.latest.rows.map((r) => h("tr", null,
+          h("td", null, r.label, r.unit ? h("span", { class: "unit" }, ` ${r.unit}`) : null),
+          r.cells.map((c) => h("td", { class: "metric", title: c.error_from ? `± from ${c.error_from}` : "" },
+            valueText(c)))))))));
+    }
     if (d.actions.train.ok && d.actions.train.warnings.length) {
       parts.push(h("div", { class: "notice warn" },
         d.actions.train.warnings.map((w) => h("div", null, `⚠ ${d.actions.train.label}: ${w}`))));
@@ -554,10 +635,118 @@ export async function mount(container) {
     renderDetail(d);
   }
 
+  /* ---- forecast ------------------------------------------------------------ */
+  let plotted = false;
+
+  async function loadForecast(force = false) {
+    if (!s.dataset) {
+      forecastPicker.replaceChildren();
+      ui.setText(forecastNote, "Choose a data set above.");
+      return;
+    }
+    const ds = s.dataset;
+    let doc;
+    try {
+      doc = await api.get("modelForecast", { dataset: ds, channel: s.channel || undefined });
+    } catch (e) {
+      if (ds !== s.dataset) return;
+      ui.setText(forecastNote, `Could not load the forecast: ${ui.errorText(e)}`);
+      return;
+    }
+    if (ds !== s.dataset || !session) return;
+    if (!force && doc.version === s.forecastVersion) return;
+    s.forecastVersion = doc.version;
+    s.channel = doc.channel;
+    ui.replace(forecastPicker, ui.select(doc.channels, doc.channel, (value) => {
+      s.channel = value;
+      loadForecast(true);
+    }));
+    const notes = [];
+    if (doc.actual_error) notes.push(doc.actual_error);
+    if (!doc.models.length) notes.push("No active model on this data set: activate one to see its forecast.");
+    doc.models.filter((m) => m.note).forEach((m) => notes.push(`${m.name}: ${m.note}`));
+    ui.setText(forecastNote, notes.join("\n"));
+    if (!window.Plotly) return;
+    const template = await loadTemplate();
+    const traces = [{
+      type: "scatter", mode: "lines", name: `${doc.label} (actual)`,
+      x: doc.actual.t, y: doc.actual.v, line: { color: "#cccccc", width: 1.5 },
+    }];
+    doc.models.forEach((m, i) => {
+      if (!m.points.length) return;
+      traces.push({
+        type: "scatter", mode: "markers", name: m.name + (m.stale ? " (stale)" : ""),
+        x: m.points.map((p) => p.x), y: m.points.map((p) => p.value),
+        marker: { color: COLORS[i % COLORS.length], size: 8, opacity: m.stale ? 0.4 : 1 },
+        error_y: { type: "data", array: m.points.map((p) => p.error ?? 0), visible: true,
+          color: COLORS[i % COLORS.length] },
+        text: m.points.map((p) => `+${p.horizon} → ${p.time}` + (p.error_from ? ` (± from ${p.error_from})` : "")),
+        hovertemplate: "%{text}<br>%{y}<extra>%{fullData.name}</extra>",
+      });
+    });
+    const layout = {
+      height: 340,
+      margin: { l: 50, r: 20, t: 20, b: 30 },
+      xaxis: { type: "date" },
+      yaxis: { title: { text: doc.unit || "" } },
+      shapes: [{ type: "line", xref: "x", yref: "paper", x0: doc.now, x1: doc.now, y0: 0, y1: 1,
+        line: { dash: "dash", width: 1, color: "#888888" } }],
+      uirevision: `${ds}|${doc.channel}`,
+      showlegend: true,
+    };
+    if (template) layout.template = template;
+    if (plotted) window.Plotly.react(forecastPlot, traces, layout);
+    else {
+      window.Plotly.newPlot(forecastPlot, traces, layout, { responsive: true, displaylogo: false });
+      plotted = true;
+    }
+  }
+
+  /* ---- all models ------------------------------------------------------------ */
+  async function loadAll(force = false) {
+    let doc;
+    try {
+      doc = await api.get("modelAll");
+    } catch (e) {
+      ui.replace(allBox, h("div", { class: "banner error" }, `Could not load the models: ${ui.errorText(e)}`));
+      return;
+    }
+    if (!force && doc.version === s.allVersion) return;
+    s.allVersion = doc.version;
+    const runtime = doc.runtime || {};
+    const warn = doc.active && !runtime.executing && api.MODE === "live"
+      ? h("div", { class: "notice warn" },
+        "⚠ Models are active, but the models runtime is not executing: they predict once the " +
+        "webservice runs it (see its log).")
+      : null;
+    ui.replace(allBox, warn, doc.models.length
+      ? h("div", { class: "table-scroll" }, h("table", { class: "grid compact" },
+        h("thead", null, h("tr", null, ["Name", "Type", "Data set", "State", "Active", "Every", "Last run"]
+          .map((t) => h("th", null, t)))),
+        h("tbody", null, doc.models.map((m) => h("tr", {
+          class: m.id === s.model ? "selected" : "",
+          onclick: async () => {
+            chooseDataset(m.dataset);
+            await loadTable(true);
+            selectModel(m.id);
+            loadForecast(true);
+          },
+        },
+        h("td", null, h("span", { class: "name" }, m.name)),
+        h("td", null, m.type_label),
+        h("td", { class: "meta" }, m.dataset || "—"),
+        h("td", null, badge(m.state_label, `model-${m.state}`)),
+        h("td", null, m.active ? "✓" : "—"),
+        h("td", null, m.every || "—"),
+        lastRunCell(m.last_run))))))
+      : h("div", { class: "empty section-note" }, "No models yet."));
+  }
+
   async function refreshAll() {
     await Promise.all([loadDatasets(), strip.poll()]);
     await loadTable(true);
     await loadDetail(true);
+    await Promise.all([loadForecast(), loadAll(true)]);
   }
 
   addModel.addEventListener("click", () => {
@@ -569,17 +758,21 @@ export async function mount(container) {
   await loadDatasets();
   await loadTable(true);
   await loadDetail(true);
+  await Promise.all([loadForecast(true), loadAll(true)]);
   s.pollers.push(ui.poll(() => strip.poll(), JOBS_MS));
   s.pollers.push(ui.poll(async () => {
     await loadDatasets();
     await loadTable();
     await loadDetail();
+    await Promise.all([loadForecast(), loadAll()]);
   }, LISTS_MS));
+  s.forecastEl = forecastPlot;
 }
 
 export function unmount() {
   if (!session) return;
   session.pollers.forEach((p) => p.stop());
+  if (window.Plotly && session.forecastEl) window.Plotly.purge(session.forecastEl);
   session = null;
   forms.closeAll();
 }

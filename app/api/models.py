@@ -41,6 +41,17 @@ The Models tab's routes (build step 8):
     POST   api/models/models/<id>/port             {to: <id>}: move, weights untouched
     POST   api/models/models/<id>/duplicate        {name?}: immediate, a new uid
 
+Execution (build step 11):
+
+    POST   api/models/models/<id>/active           {active: true|false}; activating is
+                                                   refused for an untrained model, a
+                                                   stranded data set or a cycle
+    GET    api/models/forecast?dataset=<id>&channel=<key>   the last 24 h of actuals and
+                                                   every active model's latest prediction
+                                                   with error bars, physical units
+    GET    api/models/all                          every model: data set, state, active,
+                                                   last run (the read-only list)
+
 train, retrain and port take ``delete_when_empty: <data set id>`` (the port
 dialog's "delete the old version once no models are left on it").
 
@@ -690,3 +701,64 @@ def model_duplicate(model_id):
     name = (body_json().get("name") or "").strip() or None
     new = store.duplicate_model(model_id, name)
     return ok(model=new, message=f"Duplicated as {new['id']}.")
+
+
+# ---------------------------------------------------------------------- #
+#  Execution (build step 11)                                             #
+# ---------------------------------------------------------------------- #
+@bp.route("/models/<model_id>/active", methods=["POST"])
+@requires("write_config")
+def model_active(model_id):
+    store, error = _store()
+    if error:
+        return error
+    _, _, missing = _known_model(store, model_id)
+    if missing:
+        return missing
+    body = body_json()
+    active = body.get("active")
+    if not isinstance(active, bool):
+        return fail("active must be true or false", 400)
+    try:
+        cfg = store.set_active(model_id, active)
+    except StoreError as e:
+        return _refused(e)
+    runtime = services().model_runtime
+    if runtime is not None:
+        runtime.wake()
+    if active and not services().models_ok():
+        message = (f"{model_id} is active, but the models runtime is not running: it "
+                   f"predicts once the webservice runs it (see its log).")
+    elif active:
+        message = f"{model_id} is active: it predicts from its next tick ({cfg.get('every')})."
+    else:
+        message = f"{model_id} is no longer active."
+    return ok(message=message, active=bool(cfg.get("active")))
+
+
+@bp.route("/forecast")
+def forecast():
+    store, error = _store()
+    if error:
+        return error
+    ds_id = request.args.get("dataset")
+    if not ds_id:
+        return fail("which data set? ?dataset=<id>", 400)
+    from app.api.variables import signal_source
+    try:
+        return ok(**views.forecast_doc(store, signal_source(), ds_id,
+                                       request.args.get("channel")))
+    except StoreError as e:
+        return fail(str(e), 404)
+
+
+@bp.route("/all")
+def all_models():
+    store, error = _store()
+    if error:
+        return error
+    doc = views.all_models_doc(store)
+    runtime = services().model_runtime
+    doc["runtime"] = runtime.status() if runtime is not None and hasattr(runtime, "status") \
+        else {"executing": False}
+    return ok(**doc)

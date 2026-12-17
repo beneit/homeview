@@ -13,7 +13,9 @@ Predictive models: data sets, models, execution (designs/model-design.md).
     compat.py      port and retrain checks
     training.py    train / retrain / port (run inside jobs)
     jobs.py        the job queue and its child process
-    runtime.py     the scheduler thread inside the webservice
+    execution.py   one prediction tick: live features, predict, the live
+                   tally, the batch write to <prefix>_models
+    runtime.py     the thread inside the webservice: jobs and ticks
 
 scikit-learn and pyarrow are optional. This module probes them once, cheaply
 (``importlib.util.find_spec`` does not import the package), so that the rest

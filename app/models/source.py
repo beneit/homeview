@@ -283,6 +283,25 @@ class FileSource:
                 self._pcache[model] = df.sort_values("time", kind="stable")
         return self._pcache[model]
 
+    def add_predictions(self, model, rows):
+        """
+        Append what a model wrote (the execution's MemorySink: tests, the
+        demo backfill), so later reads see it as they would in InfluxDB.
+
+        Args:
+            rows (DataFrame): ``time, horizon, field, value, generation``.
+        """
+        old = self._model(model)
+        rows = rows.copy()
+        rows["time"] = pd.to_datetime(rows["time"], utc=True)
+        rows["horizon"] = [h if isinstance(h, (int, np.integer)) else parse_duration(h)
+                           for h in rows["horizon"]]
+        rows["value"] = pd.to_numeric(rows["value"], errors="coerce")
+        if "generation" not in rows:
+            rows["generation"] = 0
+        both = rows if old is None else pd.concat([old, rows], ignore_index=True)
+        self._pcache[model] = both.sort_values("time", kind="stable")
+
     def model_output(self, model, output, view, start, stop, every):
         labels = grid_labels(start, stop, every)
         step = _every_seconds(every)

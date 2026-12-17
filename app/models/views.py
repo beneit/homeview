@@ -1111,6 +1111,62 @@ def _read_live(store, model_id, meta):
     return live.get("cells") or {}
 
 
+def _live_file(store, model_id):
+    try:
+        return read_json(store.live_path(model_id)) or {}
+    except (json.JSONDecodeError, OSError):
+        return {}
+
+
+def last_run(store, model_id, live=None):
+    """
+    The last tick of a model, display-ready: ``{"at", "time", "ok",
+    "reason", "text"}`` (``time`` is the clock time for the table), or None
+    when it has not run yet.
+    """
+    live = _live_file(store, model_id) if live is None else live
+    run = live.get("last_run")
+    if not run:
+        return None
+    try:
+        ts = schema.parse_time(run["at"]).tz_convert(store.tz)
+    except (KeyError, ValueError):
+        return None
+    clock = ts.strftime("%H:%M")
+    ok = bool(run.get("ok"))
+    reason = run.get("reason")
+    if ok and not reason:
+        text = f"{clock} ✓"
+    elif ok:
+        text = f"{clock} ⚠"
+    else:
+        text = f"{clock} skipped"
+    return {"at": when(run["at"], store.tz), "time": clock, "ok": ok, "reason": reason,
+            "text": text, "predictions": int(run.get("predictions") or 0)}
+
+
+def activation(store, cfg, ds_cfg, state, stranded, errors):
+    """The Activate / Deactivate button: ``{ok, reason, label, active}``.
+    Deactivating is never refused; activating needs a trained model on a data
+    set that is not stranded, and no cycle (the store checks that again)."""
+    if cfg.get("active"):
+        return {"ok": True, "reason": "", "label": "Deactivate", "active": True}
+    reason = None
+    if errors:
+        reason = "the model's config has errors"
+    elif state["state"] == "untrained":
+        reason = "train it first: an untrained model has nothing to predict with"
+    elif ds_cfg is None:
+        reason = f"its data set {cfg.get('dataset')} is missing or has errors"
+    elif stranded:
+        reason = f"its data set is {STRANDED}"
+    else:
+        cycle = model_cycle_error(store, cfg["id"], cfg, ds_cfg)
+        if cycle:
+            reason = cycle
+    return {"ok": reason is None, "reason": reason or "", "label": "Activate", "active": False}
+
+
 def _scaler_for(store, ds_id, meta):
     """The yardstick: the current data set's sigma (its build), else the model's own."""
     info = store.build_info(ds_id) or {}
@@ -1184,8 +1240,7 @@ def model_row(store, cfg, ds_cfg, jobs):
         "invalid": bool(errors),
         "active": bool(cfg.get("active")),
         "inputs": _input_count(cfg, ds_cfg),
-        # Execution (build step 11) writes the last run and skip reasons.
-        "last_run": None,
+        "last_run": last_run(store, model_id),
         "job": _job_text(jobs, model_id),
         "overlaps": bool(test.get("overlaps_training")),
         "metrics": _metric_pairs(store, cfg, ds_cfg, meta),
@@ -1435,6 +1490,7 @@ def model_detail(store, model_id, jobs=None):
                          else "no other built version of this lineage"),
         "duplicate": _allowed(not errors, "the model's config has errors"),
         "delete": _allowed(not busy, running),
+        "active": activation(store, cfg, usable_ds, state, stranded, errors),
     }
     doc = {
         "id": model_id,
@@ -1460,6 +1516,8 @@ def model_detail(store, model_id, jobs=None):
         "overlaps": bool(test.get("overlaps_training")),
         "test_elsewhere": (test.get("dataset") if test and test.get("dataset") != ds_id else None),
         "history": _history_rows(store, meta),
+        "last_run": last_run(store, model_id),
+        "latest": latest_predictions(store, model_id, meta, usable_ds),
         "targets": targets,
         "last_job": last_job,
         "actions": actions,
@@ -1671,3 +1729,191 @@ def save_model_form(store, body):
         if not allowed["ok"]:
             raise StoreError({"dataset": allowed["reason"]})
     return store.save_model(dict(draft, dataset=ds_id), model_id)
+
+
+# ---------------------------------------------------------------------- #
+#  Execution (build step 11): latest predictions, forecast, all models   #
+# ---------------------------------------------------------------------- #
+FORECAST_HOURS = 24
+LOCAL_FORMAT = "%Y-%m-%d %H:%M:%S"       # naive local time, as the dashboard plots it
+
+
+def _local(ts, tz):
+    return schema.parse_time(ts).tz_convert(tz).strftime(LOCAL_FORMAT)
+
+
+def _error_bars(store, model_id, meta, live):
+    """``{channel: {horizon: {"rms", "from"}}}``: ±1 RMS in physical units,
+    live as soon as the cell has a matured prediction, test before."""
+    test = metrics.test_mse((meta or {}).get("test", {}).get("cells"))
+    cells = live.get("cells") if (meta and live.get("generation") == meta.get("generation")) else {}
+    lv = metrics.live_mse(cells or {})
+    out = {}
+    for c in set(test) | set(lv):
+        for h in set(test.get(c) or {}) | set(lv.get(c) or {}):
+            out.setdefault(c, {})[h] = metrics.error_bar((test.get(c) or {}).get(h),
+                                                         (lv.get(c) or {}).get(h))
+    return out
+
+
+def latest_predictions(store, model_id, meta, ds_cfg, live=None):
+    """
+    The model's latest tick, for the detail: issued when, and per target
+    channel and horizon the value with its error bar. None before the first.
+    """
+    if meta is None or ds_cfg is None:
+        return None
+    live = _live_file(store, model_id) if live is None else live
+    latest = live.get("latest")
+    if not latest or live.get("generation") != meta.get("generation"):
+        return None
+    bars = _error_bars(store, model_id, meta, live)
+    rows = []
+    for ch in schema.target_channels(ds_cfg):
+        key = schema.channel_key(ch)
+        label, unit = channel_text(store, ch)
+        cells = []
+        for h in ds_cfg.get("horizons") or []:
+            v = (latest.get("values") or {}).get(key, {}).get(h)
+            own = (latest.get("std") or {}).get(key, {}).get(h)
+            bar = {"rms": own, "from": "model"} if own is not None else \
+                (bars.get(key) or {}).get(h) or {"rms": None, "from": None}
+            cells.append({"horizon": h, "value": None if v is None else round(float(v), 4),
+                          "error": None if bar["rms"] is None else round(float(bar["rms"]), 4),
+                          "error_from": bar["from"]})
+        rows.append({"key": key, "label": label, "unit": unit, "cells": cells})
+    return {"issued_at": when(latest.get("issued_at"), store.tz), "rows": rows}
+
+
+def forecast_doc(store, source, ds_id, channel=None, now=None, hours=FORECAST_HOURS):
+    """
+    ``api/models/forecast?dataset=<id>&channel=<key>``: the last ``hours`` of
+    the channel's actuals (the data set's resampling) and, for every active
+    model on the data set, its latest prediction at each horizon with its
+    error bar (live RMS, else test RMS, or the model's own standard error),
+    all in physical units. Models are offset slightly in time so their bars
+    do not overlap (``x``; ``time`` is the true target time).
+    """
+    from app.models.execution import live_config
+    from app.models.dataset import process, query_channels
+    now = schema.parse_time(now) if now is not None else schema.now_utc()
+    ds_cfg, errors = store.load_dataset(ds_id)
+    if ds_cfg is None:
+        raise StoreError({"": f"no data set {ds_id!r}"})
+    if errors:
+        raise StoreError({"": f"{ds_id} has errors"})
+    targets = schema.target_channels(ds_cfg)
+    options = []
+    for ch in targets:
+        label, unit = channel_text(store, ch)
+        options.append({"value": schema.channel_key(ch), "label": label, "unit": unit})
+    if not options:
+        raise StoreError({"": f"{ds_id} has no target channel"})
+    channel = channel if channel in [o["value"] for o in options] else options[0]["value"]
+    option = next(o for o in options if o["value"] == channel)
+    ch = next(c for c in targets if schema.channel_key(c) == channel)
+    tz = store.tz
+    doc = {"dataset": {"id": ds_id, "name": ds_cfg.get("name") or ds_id},
+           "channels": options, "channel": channel, "label": option["label"],
+           "unit": option["unit"], "now": _local(now, tz),
+           "actual": {"t": [], "v": []}, "actual_error": None, "models": []}
+
+    # Actuals: the data set's own resampling, target column (hold at the end,
+    # where the interpolated value still waits for the next observation).
+    freq = schema.parse_duration(ds_cfg["frequency"])
+    stop = schema.floor_to_grid(now, freq)
+    start = stop - pd.Timedelta(hours=hours)
+    if source is None:
+        doc["actual_error"] = "no live data: InfluxDB is not configured"
+    else:
+        try:
+            cfg = live_config(ds_cfg)
+            cfg["channels"] = [ch]
+            labels, raw = query_channels(source, cfg, start, stop)
+            grid = process(cfg, labels, raw, tz=tz)["grid"]
+            values = grid[channel]
+            hold = channel + "|hold"
+            if hold in grid:
+                values = values.fillna(grid[hold])
+            doc["actual"] = {"t": [t.tz_convert(tz).strftime(LOCAL_FORMAT) for t in labels],
+                             "v": [None if pd.isna(v) else round(float(v), 4) for v in values]}
+        except Exception as e:
+            doc["actual_error"] = f"could not read the data: {e}"
+
+    shown = []
+    for model_id in store.model_ids():
+        try:
+            mcfg = read_json(store.model_path(model_id)) or {}
+        except (json.JSONDecodeError, OSError):
+            continue
+        if mcfg.get("dataset") != ds_id or not mcfg.get("active"):
+            continue
+        meta = store.meta(model_id) if store.artifact_path(model_id) else None
+        live = _live_file(store, model_id)
+        latest = live.get("latest")
+        entry = {"id": model_id, "name": mcfg.get("name") or model_id, "issued_at": None,
+                 "stale": False, "points": [], "note": None}
+        if meta is None:
+            entry["note"] = "untrained"
+        elif not latest or live.get("generation") != meta.get("generation"):
+            entry["note"] = "no prediction yet"
+        else:
+            issued = schema.parse_time(latest["issued_at"])
+            every = schema.parse_duration(mcfg.get("every") or schema.DEFAULTS["every"])
+            entry["issued_at"] = _local(issued, tz)
+            entry["stale"] = (now - issued).total_seconds() > 2 * every + 60
+            if entry["stale"]:
+                run = last_run(store, model_id, live)
+                entry["note"] = (f"latest prediction from {when(latest['issued_at'], tz)}"
+                                 + (f"; last run: {run['reason']}" if run and run.get("reason") else ""))
+            bars = _error_bars(store, model_id, meta, live)
+            for h in ds_cfg.get("horizons") or []:
+                v = (latest.get("values") or {}).get(channel, {}).get(h)
+                if v is None:
+                    continue
+                own = (latest.get("std") or {}).get(channel, {}).get(h)
+                bar = {"rms": own, "from": "model"} if own is not None else \
+                    (bars.get(channel) or {}).get(h) or {"rms": None, "from": None}
+                target = issued + pd.Timedelta(seconds=schema.parse_duration(h))
+                entry["points"].append({"horizon": h, "time": _local(target, tz),
+                                        "value": round(float(v), 4),
+                                        "error": None if bar["rms"] is None else round(float(bar["rms"]), 4),
+                                        "error_from": bar["from"], "target": target})
+        shown.append(entry)
+    shown.sort(key=lambda e: e["name"].lower())
+    # Offsets: a few minutes apart, centred on the target time, so the bars
+    # of several models at one horizon stand side by side.
+    hz = [schema.parse_duration(h) for h in ds_cfg.get("horizons") or []]
+    step = max(60, min(hz) // 15) if hz else 60
+    n = len(shown)
+    for i, entry in enumerate(shown):
+        offset = pd.Timedelta(seconds=int((i - (n - 1) / 2) * step))
+        for p in entry["points"]:
+            p["x"] = _local(p.pop("target") + offset, tz)
+    doc["models"] = shown
+    doc["version"] = version_of(doc)
+    return doc
+
+
+def all_models_doc(store):
+    """The read-only list at the bottom of the Models tab: every model with
+    its data set, state, whether it is active and its last run."""
+    rows = []
+    for model_id in store.model_ids():
+        try:
+            cfg = read_json(store.model_path(model_id)) or {}
+        except (json.JSONDecodeError, OSError):
+            continue
+        try:
+            state = store.model_state(model_id)
+        except Exception:
+            state = {"state": "unknown"}
+        rows.append({"id": model_id, "name": cfg.get("name") or model_id,
+                     "dataset": cfg.get("dataset"), "type_label": _type_label(cfg.get("model")),
+                     "state": state["state"], "state_label": _state_text(state, cfg.get("dataset")),
+                     "active": bool(cfg.get("active")), "every": cfg.get("every"),
+                     "last_run": last_run(store, model_id)})
+    rows.sort(key=lambda r: r["name"].lower())
+    doc = {"models": rows, "active": sum(1 for r in rows if r["active"])}
+    doc["version"] = version_of(doc)
+    return doc

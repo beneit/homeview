@@ -1,6 +1,9 @@
 # homeview
  A dashboard to view and control appliances and environmental variables.
 
+## Forecasts: your home, one step ahead
+Your sensors already know a lot about tomorrow. The Variables, Data and Models tabs turn the history you have been recording into live forecasts - the living room in 15 minutes, the humidity tonight, the outdoor temperature at breakfast - right in the browser, on the Pi you already have, with no cloud and no extra service. Pick your channels and build a frozen, versioned data set; train anything from a one-click baseline to gradient-boosted trees; and watch every model scored side by side, first on the same held-out test data, then on what really happened. Switch the winner on and it predicts like clockwork, draws its forecast with honest error bars, skips (and tells you why) when a sensor goes quiet, and hands its predictions to your own formula variables and to other models as ordinary signals - so a dew-point margin, a "window open and cold outside" flag or an outdoor forecast feeding an indoor model is a few lines of text away. It works out of the box and gets better with scikit-learn. See [manual/MODELS.md](manual/MODELS.md).
+
 ## Installation Instructions
 `git clone https://github.com/beneit/homeview.git`  
 Consider creating a virtual environment  

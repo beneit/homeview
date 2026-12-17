@@ -117,8 +117,9 @@ write_api = client.write_api(write_options=SYNCHRONOUS)
 # ---------- MODELS ----------
 # The Models tab's runtime (app/models/, designs/model-design.md). Jobs
 # (data set builds, training) run one at a time in a child process with its
-# own InfluxDB client; the runtime thread only hands them over. A lock file
-# keeps a second webservice from running a second runtime.
+# own InfluxDB client; the runtime thread hands them over and runs the
+# prediction ticks of the active models. A lock file keeps a second
+# webservice from running a second runtime.
 from app.models.jobs import JobQueue
 from app.models.runtime import ModelRuntime
 from app.models.store import ModelStore
@@ -132,7 +133,17 @@ MODEL_JOBS = JobQueue(MODEL_STORE, context={
     "timezone": TIMEZONE,
     "source": {"kind": "influx"},
 }, niceness=MODELS_CONFIG.get("job_niceness", 10))
-MODEL_RUNTIME = ModelRuntime(MODEL_STORE, MODEL_JOBS)
+# Prediction ticks (build step 11) read sensors and model outputs through
+# the webservice's own client and write to <prefix>_models in one batch.
+from app.models.execution import Executor, InfluxSink
+from app.models.source import InfluxSource
+MODEL_EXECUTOR = Executor(MODEL_STORE,
+                          InfluxSource(client, INFLUX_ORG, INFLUX_BUCKET_PREFIX),
+                          InfluxSink(client, INFLUX_ORG, f"{INFLUX_BUCKET_PREFIX}_models"),
+                          tz=TIMEZONE)
+MODEL_RUNTIME = ModelRuntime(MODEL_STORE, MODEL_JOBS,
+                             executor=MODEL_EXECUTOR if MODELS_CONFIG.get("execution", True) else None,
+                             tick_delay=MODELS_CONFIG.get("tick_delay_sec", 5))
 MODEL_RUNTIME.start()
 atexit.register(MODEL_RUNTIME.stop)
 
