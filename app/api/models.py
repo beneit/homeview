@@ -30,7 +30,10 @@ The Models tab's routes (build step 8):
     POST   api/models/models/resolve               the model form's helper
     POST   api/models/models                       create {as: "new", dataset, draft, train?}
     PUT    api/models/models/<id>                  edit {draft}
-    DELETE api/models/models/<id>
+    GET    api/models/models/<id>/dependents   what deleting it affects (the confirmation)
+    DELETE api/models/models/<id>               never refused for dependents: deletes its
+                                                predictions too, strands the data sets that
+                                                read them, deactivates their models
     GET    api/models/models/<id>/compat?dataset=<id>   port and retrain check
     POST   api/models/models/<id>/train            queue a train / retrain on its data set
     POST   api/models/models/<id>/retrain          the same; {to: <id>} fits on another
@@ -101,6 +104,13 @@ def _queue_build(store, ds_id, kind):
     if kind == "rebuild" and store.edited_after_build(ds_id):
         return None, fail(f"{ds_id} was edited after its build; revert it, or save the "
                           f"edits as a new version", 409)
+    from app.models.dataset import unresolved_models
+    from app.signals.catalog import Catalog
+    missing = unresolved_models(cfg, Catalog(store))
+    if missing:
+        return None, fail(f"{ds_id}: " + "; ".join(missing) + (
+            f": it is {views.STRANDED}" if kind == "rebuild" else
+            ": remove or replace the channel first"), 409)
     if _active_job(store, ds_id):
         return None, fail(f"a job for {ds_id} is queued or running already", 409)
     return _submit(kind, ds_id), None
@@ -525,9 +535,44 @@ def model_update(model_id):
               + (" It differs from what it was fitted with: retrain to apply it." if changed else ""))
 
 
+@bp.route("/models/<model_id>/dependents")
+def model_dependents(model_id):
+    store, error = _store()
+    if error:
+        return error
+    _, _, missing = _known_model(store, model_id)
+    if missing:
+        return missing
+    return ok(**views.model_dependents(store, model_id))
+
+
+def _prediction_deleter():
+    """
+    Deletes a model's measurement from ``<prefix>_models``, or None when
+    there is no InfluxDB configured (nothing was ever written then).
+    """
+    svc = services()
+    if svc.influx_client is None:
+        return None
+    prefix = (svc.dashboard_config.get("influx") or {}).get("bucket")
+    if not prefix:
+        return None
+
+    def delete(model_id):
+        from app.util.influxdb import delete_measurement
+        delete_measurement(svc.influx_client, svc.influx_org, f"{prefix}_models", model_id)
+    return delete
+
+
 @bp.route("/models/<model_id>", methods=["DELETE"])
 @requires("write_config")
 def model_delete(model_id):
+    """
+    Never refused for having dependents: the confirmation lists them
+    (``/dependents``). Its predictions go first; if InfluxDB cannot delete
+    them, nothing is deleted (a later model with the same id would
+    otherwise inherit them).
+    """
     store, error = _store()
     if error:
         return error
@@ -536,8 +581,17 @@ def model_delete(model_id):
         return missing
     if _model_busy(model_id):
         return fail(f"a job for {model_id} is queued or running", 409)
-    store.delete_model(model_id)
-    return ok(message=f"Model {model_id} deleted, with its artifact.")
+    deleter = _prediction_deleter()
+    if deleter is not None and not services().influx_ok():
+        return fail("InfluxDB is not reachable: the model's predictions cannot be deleted, so "
+                    "the model is kept", 503, feature="influx")
+    try:
+        info = views.delete_model(store, model_id, deleter)
+    except Exception as e:
+        logger.error(f"deleting {model_id}: {e}", exc_info=True)
+        return fail(f"could not delete {model_id}: {e}", 500)
+    return ok(message=" ".join([f"Model {model_id} deleted."] + info["lines"][1:]),
+              dependents=info)
 
 
 @bp.route("/models/<model_id>/compat")

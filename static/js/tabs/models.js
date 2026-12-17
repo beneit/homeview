@@ -116,6 +116,9 @@ function stateBadges(m) {
   if (m.changed) out.push(badge("changed since training", "warn",
     "its config differs from what it was fitted with: retrain to apply it"));
   if (m.invalid) out.push(badge("config has errors", "error"));
+  if (m.stranded) out.push(badge("data set stranded", "error",
+    "a model output its data set reads was deleted: it cannot be activated until it is " +
+    "ported to a version that removes or replaces that channel"));
   return out;
 }
 
@@ -417,9 +420,34 @@ export async function mount(container) {
         remember(s.dataset, s.model);
       }), { title: "A copy with its artifact, under a new id (to keep this one before a retrain)" });
     const del = actionButton("Delete", a.delete, "modelDelete", "write_config", null, { danger: true,
-      title: "Delete the model's config and artifact" });
+      title: "Delete the model's config, artifact and predictions" });
+    // Deleting is never refused for what uses the model's outputs: the
+    // first click asks the server what it affects and lists it.
+    const delNote = h("div", { class: "notice warn", hidden: true });
     if (a.delete.ok) {
-      del.addEventListener("click", armed(del, "Click again to delete", async () => {
+      let armedUntil = 0;
+      del.addEventListener("click", () => ui.busy(del, async () => {
+        if (Date.now() > armedUntil) {
+          let lines;
+          try {
+            lines = (await api.get("modelDependents", { id: d.id })).lines;
+          } catch (e) {
+            lines = [`(could not check what uses it: ${ui.errorText(e)})`];
+          }
+          ui.replace(delNote, lines.map((l) => h("div", null, l)));
+          delNote.hidden = false;
+          ui.setText(del, "Click again to delete");
+          del.classList.add("armed");
+          armedUntil = Date.now() + 8000;
+          setTimeout(() => {
+            if (Date.now() < armedUntil) return;
+            ui.setText(del, "Delete");
+            del.classList.remove("armed");
+            delNote.hidden = true;
+          }, 8100);
+          return;
+        }
+        armedUntil = 0;
         await act(del, "modelDelete", {});
         s.model = null;
         remember(s.dataset, null);
@@ -427,7 +455,7 @@ export async function mount(container) {
         await refreshAll();
       }));
     }
-    return h("div", { class: "actions" }, train, edit, port, dup, del);
+    return [h("div", { class: "actions" }, train, edit, port, dup, del), delNote];
   }
 
   function renderDetail(d) {
@@ -446,6 +474,12 @@ export async function mount(container) {
         `${d.last_job.error || ""}`));
     }
     if (d.reason) parts.push(h("div", { class: "notice warn" }, `⚠ ${d.reason}`));
+    if (d.stranded) {
+      parts.push(h("div", { class: "notice error" },
+        "⚠ Its data set is stranded: a model output it reads was deleted. Training on its built " +
+        "data still works, but the model cannot run live. Make a new version of the data set " +
+        "that removes or replaces the channel (Data tab), then port the model there."));
+    }
     if (d.obsolete) {
       parts.push(h("div", { class: "notice warn" },
         "⚠ A newer version of this data set has been built. “Port to…” moves the model there, " +

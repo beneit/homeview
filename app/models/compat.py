@@ -8,10 +8,18 @@ Port (move the fitted weights to another version, keep their scaler):
     blocked  another lineage; untrained has nothing to port is fine (only the
              data set changes); a fitted input (channel, lag, calendar
              feature) the version does not offer; the version has no data on
-             disk (its test metrics are recomputed); the type is unavailable
+             disk (its test metrics are recomputed); the type is unavailable;
+             an input channel of the same name that is another signal (a
+             model output of another uid: a new model under a deleted one's id)
     warns    frequency, fill or max_gap of a used channel changed since the
-             fit; the new test period overlaps the period the model was
-             fitted on (its test metric is then optimistic)
+             fit; a used formula channel's frozen formula changed; the new
+             test period overlaps the period the model was fitted on (its
+             test metric is then optimistic); a channel that stands in for a
+             fitted one (``replaces``): the port maps the fitted columns to
+             it and the model scales it as it scaled the old input
+
+References are compared whole (a model's uid included), never by their
+text alone (designs/variables-design.md, "Model identity").
 
 Retrain (fit afresh on a version):
     blocked  another lineage; the explicit input selection names something
@@ -34,6 +42,11 @@ def _block(result, message):
     result["ok"] = False
 
 
+def _same_ref(a, b):
+    from app.signals.refs import ref_of
+    return ref_of(a) == ref_of(b)
+
+
 def check(model_cfg, meta, dataset_cfg, *, has_data=True, test_period=None):
     """
     Args:
@@ -46,7 +59,8 @@ def check(model_cfg, meta, dataset_cfg, *, has_data=True, test_period=None):
 
     Returns:
         dict: ``{"port": {...}, "retrain": {...}}``, each
-        ``{"ok", "blocked": [messages], "warnings": [messages]}``.
+        ``{"ok", "blocked": [messages], "warnings": [messages]}``; the port's
+        also ``mapping``: ``{fitted channel: the channel standing in for it}``.
     """
     port, retrain = _result(), _result()
     spec = MODELS.get(model_cfg.get("model"))
@@ -77,9 +91,52 @@ def check(model_cfg, meta, dataset_cfg, *, has_data=True, test_period=None):
     offered = schema.offered_features(dataset_cfg)
 
     # --- port --------------------------------------------------------- #
+    port["mapping"] = {}
     if meta is None:
         port["warnings"].append("untrained: only the data set changes")
     else:
+        old = meta.get("dataset_config") or {}
+        old_refs = {}
+        for c in old.get("channels") or ():
+            try:
+                old_refs[schema.channel_key(c)] = schema.ref_part(c)
+            except KeyError:
+                continue
+        new_by_key = {}
+        for c in dataset_cfg["channels"]:
+            try:
+                new_by_key[schema.channel_key(c)] = c
+            except KeyError:
+                continue
+        fitted_channels = list(dict.fromkeys(f["channel"] for f in meta.get("features") or ()
+                                             if "channel" in f))
+        mapping = {}
+        for key in fitted_channels:
+            now_ch = new_by_key.get(key)
+            if now_ch is not None and key in offered["channels"]:
+                if key in old_refs and schema.ref_part(now_ch) != old_refs[key]:
+                    if isinstance(now_ch.get("replaces"), dict) \
+                            and _same_ref(now_ch["replaces"], old_refs[key]):
+                        # A new model under the deleted one's id, put in explicitly.
+                        mapping[key] = key
+                        port["warnings"].append(
+                            f"{key} (a new model of the same id) stands in for the deleted "
+                            f"one; the model scales it as it scaled the old input")
+                    else:
+                        _block(port, f"input channel {key} is another signal now (a model of "
+                                     f"the same id but another uid): replace it explicitly "
+                                     f"(Replace with…), or retrain")
+                continue
+            # Not offered under its name: does a channel stand in for it?
+            for new_key, c in new_by_key.items():
+                if new_key in offered["channels"] and isinstance(c.get("replaces"), dict) \
+                        and key in old_refs and _same_ref(c["replaces"], old_refs[key]):
+                    mapping[key] = new_key
+                    port["warnings"].append(
+                        f"{new_key} stands in for {key}; the model scales it as it scaled "
+                        f"the old input")
+                    break
+        port["mapping"] = mapping
         missing_lags = {}           # lag -> fitted inputs that need it
         for f in meta.get("features") or ():
             if "calendar" in f:
@@ -87,7 +144,8 @@ def check(model_cfg, meta, dataset_cfg, *, has_data=True, test_period=None):
                     _block(port, f"calendar feature {f['calendar']} is not offered")
                 continue
             lag = schema.format_duration(f["lag"])
-            if f["channel"] not in offered["channels"]:
+            channel = mapping.get(f["channel"], f["channel"])
+            if channel not in offered["channels"]:
                 _block(port, f"input channel {f['channel']} is not offered")
             elif lag not in offered["lags"]:
                 missing_lags.setdefault(lag, []).append(f["name"])
@@ -97,7 +155,6 @@ def check(model_cfg, meta, dataset_cfg, *, has_data=True, test_period=None):
                 f" ({names[0]})" if len(names) == 1 else f" ({len(names)} fitted inputs use it)"))
         # Deduplicate (one message per missing channel, not per lag).
         port["blocked"] = list(dict.fromkeys(port["blocked"]))
-        old = meta.get("dataset_config") or {}
         if old.get("frequency") and old["frequency"] != dataset_cfg["frequency"]:
             port["warnings"].append(f"frequency changed ({old['frequency']} -> "
                                     f"{dataset_cfg['frequency']}): features are computed "
@@ -114,6 +171,9 @@ def check(model_cfg, meta, dataset_cfg, *, has_data=True, test_period=None):
                 if before.get(name) != ch.get(name):
                     port["warnings"].append(f"{key}: {name} changed ({before.get(name)} -> "
                                             f"{ch.get(name)})")
+            if schema.channel_kind(ch) == "var" and before.get("program") != ch.get("program"):
+                port["warnings"].append(f"{key}: its frozen formula (or its inputs' fill and "
+                                        f"max gap) changed since the fit")
         period = meta.get("training_period")
         if period and test_period:
             a, b = schema.parse_time(period[0]), schema.parse_time(period[1])

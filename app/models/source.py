@@ -13,6 +13,17 @@ Both answer on the same grid with the same window semantics, so the same
 code builds the same data set from either. ``util/models_test.py`` checks
 that.
 
+Model outputs (designs/variables-design.md, "Reading model outputs") come
+through :meth:`model_output`: the predictions a model wrote to
+``<prefix>_models`` (measurement = model id, tags ``horizon`` -- the
+canonical duration, "1h" -- and ``generation``, one field per target
+channel), on the same grid. A point stamped ``t`` is placed in the bin
+labelled ``t`` (it is shifted by -1 ns first), in the target view (the
+prediction made at ``t - h`` for ``t``) or the issued view (the prediction
+made at ``t`` for ``t + h``, the stored series shifted back by ``h``).
+Nothing after the reader's ``stop`` is read: the issued view at ``t`` was
+issued at ``t``.
+
 The grid
 --------
 For ``start``, ``stop`` on the ``every`` grid, the windows are
@@ -37,6 +48,42 @@ class BinnedSource(Protocol):
         """One column per field on the regular UTC grid over [start, stop)
         at ``every``, each bin labelled at its end, NaN for empty bins.
         ``fn`` is "mean" (linear channels) or "last" (step channels)."""
+
+    def model_output(self, model: str, output: str, view: str, start, stop,
+                     every) -> pd.DataFrame:
+        """A model output on the same grid: column ``value``, NaN for
+        empty bins, and ``frame.attrs["generations"]``: the generations
+        present (sorted ints)."""
+
+
+def output_parts(output):
+    """'nRF52_3.Temperature+1h.std' -> ('nRF52_3.Temperature_std', 3600)."""
+    from app.signals.refs import output_field, parse_output
+    _, horizon, _ = parse_output(output)
+    return output_field(output), horizon
+
+
+def horizon_tag(seconds):
+    """The ``horizon`` tag of a prediction: the canonical duration ("1h")."""
+    from app.models.schema import format_duration
+    return format_duration(seconds)
+
+
+def _place(times, values, labels, step):
+    """Points stamped ``t`` into the bin labelled ``t`` (last one wins)."""
+    frame = pd.DataFrame(index=labels)
+    if len(times) == 0:
+        frame["value"] = np.nan
+        return frame
+    series = pd.Series(np.asarray(values, dtype=float),
+                       index=pd.DatetimeIndex(times) - pd.Timedelta(1, "ns"))
+    series = series.sort_index(kind="stable").dropna()
+    if series.empty:
+        frame["value"] = np.nan
+        return frame
+    binned = series.resample(f"{step}s", closed="left", label="right", origin="epoch").last()
+    frame["value"] = binned.reindex(labels)
+    return frame.astype(float)
 
 
 def _every_seconds(every):
@@ -109,6 +156,33 @@ class InfluxSource:
     def bucket(self, node):
         return f"{self.bucket_prefix}_{node}"
 
+    @property
+    def models_bucket(self):
+        return f"{self.bucket_prefix}_models"
+
+    def model_output(self, model, output, view, start, stop, every):
+        from app.util.influxdb import query_model_output
+        labels = grid_labels(start, stop, every)
+        step = _every_seconds(every)
+        field, horizon = output_parts(output)
+        start, stop = parse_time(start), parse_time(stop)
+        points, generations = query_model_output(
+            self.client, self.org, self.models_bucket, model, field, horizon_tag(horizon),
+            horizon if view == "issued" else 0,
+            start.to_pydatetime(), stop.to_pydatetime(), step)
+        frame = pd.DataFrame(index=labels)
+        if points:
+            times = pd.DatetimeIndex([pd.Timestamp(t) for t, _ in points])
+            times = times.tz_convert("UTC") if times.tz is not None else times.tz_localize("UTC")
+            values = pd.Series([np.nan if v is None else float(v) for _, v in points], index=times)
+            values = values[~values.index.duplicated(keep="last")]
+            frame["value"] = values.reindex(labels)
+        else:
+            frame["value"] = np.nan
+        frame = frame.astype(float)
+        frame.attrs["generations"] = sorted(generations)
+        return frame
+
     def binned(self, node, fields, start, stop, every, fn):
         from app.util.influxdb import query_binned
         _check_fn(fn)
@@ -165,22 +239,67 @@ class FileSource:
         observations (dict): ``{node: DataFrame}`` with columns ``time``
             (UTC, or ISO strings), ``field`` and ``value``. Or a callable
             ``node -> DataFrame | None`` that loads a node on demand.
+        predictions (dict): ``{model id: DataFrame}`` with columns ``time``
+            (the target time), ``horizon`` (seconds or a duration),
+            ``field``, ``value`` and optionally ``generation``: what a model
+            wrote to ``<prefix>_models``. Or a callable, as above.
     """
 
-    def __init__(self, observations):
+    def __init__(self, observations, predictions=None):
         self._loader = observations if callable(observations) else observations.get
+        predictions = predictions or {}
+        self._predictions = predictions if callable(predictions) else predictions.get
         self._cache = {}
+        self._pcache = {}
 
     @classmethod
-    def from_dir(cls, directory):
-        """``<directory>/<node>.csv`` or ``.csv.gz``: the demo's data/raw layout."""
-        def load(node):
-            for pattern in (f"{node}.csv.gz", f"{node}.csv"):
-                paths = glob.glob(os.path.join(directory, pattern))
-                if paths:
-                    return pd.read_csv(paths[0])
-            return None
-        return cls(load)
+    def from_dir(cls, directory, predictions_dir=None):
+        """``<directory>/<node>.csv`` or ``.csv.gz``: the demo's data/raw
+        layout; predictions from ``<predictions_dir>/<model>.csv(.gz)``
+        (``<directory>/models`` by default)."""
+        def finder(folder):
+            def load(name):
+                for pattern in (f"{name}.csv.gz", f"{name}.csv"):
+                    paths = glob.glob(os.path.join(folder, pattern))
+                    if paths:
+                        return pd.read_csv(paths[0])
+                return None
+            return load
+        return cls(finder(directory), finder(predictions_dir or os.path.join(directory, "models")))
+
+    def _model(self, model):
+        if model not in self._pcache:
+            df = self._predictions(model)
+            if df is None or len(df) == 0:
+                self._pcache[model] = None
+            else:
+                df = df.copy()
+                df["time"] = pd.to_datetime(df["time"], utc=True)
+                df["horizon"] = [h if isinstance(h, (int, np.integer)) else parse_duration(h)
+                                 for h in df["horizon"]]
+                df["value"] = pd.to_numeric(df["value"], errors="coerce")
+                if "generation" not in df:
+                    df["generation"] = 0
+                self._pcache[model] = df.sort_values("time", kind="stable")
+        return self._pcache[model]
+
+    def model_output(self, model, output, view, start, stop, every):
+        labels = grid_labels(start, stop, every)
+        step = _every_seconds(every)
+        field, horizon = output_parts(output)
+        start, stop = parse_time(start), parse_time(stop)
+        shift = pd.Timedelta(seconds=horizon if view == "issued" else 0)
+        df = self._model(model)
+        if df is None:
+            frame = _place([], [], labels, step)
+            frame.attrs["generations"] = []
+            return frame
+        rows = df[(df["field"] == field) & (df["horizon"] == horizon)
+                  & (df["time"] > start + shift) & (df["time"] <= stop + shift)]
+        rows = rows[rows["value"].notna()]
+        frame = _place(rows["time"] - shift, rows["value"], labels, step)
+        frame.attrs["generations"] = sorted({int(g) for g in rows["generation"]})
+        return frame
 
     def _node(self, node):
         if node not in self._cache:

@@ -8,7 +8,9 @@ config/automations.json
 config/floorplan.json
 config/modes.json
 config/models/
+config/variables/
 
+config_server/
 generate_demo_files/*
 Claude outputs/*
 static/widgets/floorplan.svg

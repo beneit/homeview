@@ -1126,7 +1126,7 @@ def test_api_routes():
         body = r.get_json()
         check("resolve opens a new form with defaults and the picker options",
               r.status_code == 200 and body["resolved"]["frequency"] == "1min"
-              and any(c["node"] == "door" and c["field"] == "contact"
+              and any(c["ref"] == {"node": "door", "field": "contact"}
                       for c in body["options"]["channels"]), body)
         draft = base_draft()
         draft.pop("exclusions")

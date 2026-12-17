@@ -137,16 +137,26 @@ class ModelStore:
     """
 
     def __init__(self, root=".", device_config=None, tz=schema.DEFAULT_TZ,
-                 config_dir=None, data_dir=None):
+                 config_dir=None, data_dir=None, variables_dir=None):
         self.root = root
         self.config_dir = config_dir or os.path.join(root, "config", "models")
         self.data_dir = data_dir or os.path.join(root, "data", "models")
+        self.variables_dir = variables_dir or os.path.join(root, "config", "variables")
+        self._variables = None
         self.device_config = device_config or {}
         self.tz = tz
         self._catalog = None
         # Flask serves requests on several threads; id allocation must not
         # hand the same id to two of them.
         self._lock = threading.RLock()
+
+    @property
+    def variables(self):
+        """config/variables/ (app.signals.store.VariableStore)."""
+        if self._variables is None:
+            from app.signals.store import VariableStore
+            self._variables = VariableStore(self.variables_dir)
+        return self._variables
 
     @property
     def catalog(self):
@@ -424,10 +434,12 @@ class ModelStore:
     # ------------------------------------------------------------------ #
     def resolve(self, draft, touched=None, base_id=None, as_=None, now=None):
         """:func:`schema.resolve` with this installation's catalog and exclusions."""
+        from app.signals.catalog import Catalog
         base = self.dataset(base_id) if base_id else None
         globals_, _ = self.exclusions()
         return schema.resolve(draft, touched, base, as_, catalog=self.catalog,
-                              global_exclusions=globals_, now=now, tz=self.tz)
+                              global_exclusions=globals_, now=now, tz=self.tz,
+                              signals=Catalog(self))
 
     def derive(self, base_id, as_, now=None, keep="start"):
         """The starting draft for "edit as new version", "template", "refresh"."""
@@ -487,9 +499,11 @@ class ModelStore:
             old = self.dataset(ds_id)
             if self.is_frozen(ds_id):
                 raise StoreError({"": f"{ds_id} is built and frozen; edit it as a new version"})
+            from app.signals.catalog import Catalog
             globals_, _ = self.exclusions()
             result = schema.resolve(draft, touched, old, None, catalog=self.catalog,
-                                    global_exclusions=globals_, now=now, tz=self.tz)
+                                    global_exclusions=globals_, now=now, tz=self.tz,
+                                    signals=Catalog(self))
             _refuse(result, unfinished)
             header = {k: old.get(k) for k in schema.BOOKKEEPING_FIELDS}
             cfg = schema._ordered(dict(result["resolved"], **header), schema._DATASET_ORDER)
@@ -630,6 +644,11 @@ class ModelStore:
             if result["errors"]:
                 raise StoreError(result["errors"])
             cfg = result["resolved"]
+            if model_id is not None:
+                from app.models.views import model_cycle_error
+                cycle = model_cycle_error(self, model_id, cfg, ds_cfg)
+                if cycle:
+                    raise StoreError({"inputs.channels": cycle})
             if model_id is None:
                 model_id = _unique(slug(cfg["name"], "model"), set(self.model_ids()))
                 uid = new_uid()
@@ -644,8 +663,25 @@ class ModelStore:
             return cfg
 
     def set_active(self, model_id, active):
+        """
+        Deactivating is never refused. Activating is, for a model whose
+        inputs would close a cycle of models, or whose data set is stranded
+        (a model output it reads was deleted).
+        """
         with self._lock:
             cfg = self.model(model_id)
+            if active:
+                from app.models import views
+                ds_cfg, _ = self.load_dataset(cfg.get("dataset") or "")
+                cycle = views.model_cycle_error(self, model_id, cfg, ds_cfg)
+                if cycle:
+                    raise StoreError({"inputs.channels": cycle})
+                if ds_cfg is not None:
+                    from app.signals.catalog import Catalog
+                    flags = views.signal_flags(self, ds_cfg, Catalog(self),
+                                               self.build_info(cfg["dataset"]))
+                    if views.is_stranded(self, cfg["dataset"], flags):
+                        raise StoreError({"dataset": f"{cfg['dataset']} is {views.STRANDED}"})
             cfg["active"] = bool(active)
             write_json(self.model_path(model_id), cfg)
             return cfg

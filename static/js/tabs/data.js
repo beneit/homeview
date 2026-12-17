@@ -240,7 +240,7 @@ export async function mount(container) {
   }
 
   function versionChip(v) {
-    const warn = v.flags.length > 0 || v.edited_after_build || v.invalid;
+    const warn = v.flags.length > 0 || v.edited_after_build || v.invalid || v.stranded;
     const title = [`${v.id} · ${v.state_label}`, v.range,
       v.superseded ? "superseded by a newer version" : "",
       v.edited_after_build ? "edited after build" : "",
@@ -322,12 +322,24 @@ export async function mount(container) {
         st.split ? [" ", h("span", { class: "key split" }), "start of the test part"] : null));
   }
 
+  /** A formula channel's frozen program, or what a channel stands in for. */
+  function channelNote(r) {
+    const lines = [];
+    if (r.replaces) lines.push(h("div", null, `↳ stands in for ${r.replaces}`));
+    if (r.program) {
+      r.program.inputs.forEach((x) => lines.push(h("div", null, x)));
+      r.program.params.forEach((x) => lines.push(h("div", null, x)));
+      r.program.steps.forEach((x) => lines.push(h("div", null, h("code", null, x))));
+    }
+    return lines.length ? h("div", { class: "meta" }, lines) : null;
+  }
+
   function channelTable(rows) {
     return h("table", { class: "grid compact" },
       h("thead", null, h("tr", null, ["Channel", "Role", "Fill", "Max gap", "Scaled", "Coverage", "Gaps",
         "Missing alone", "Longest gap"].map((t) => h("th", null, t)))),
       h("tbody", null, rows.map((r) => h("tr", null,
-        h("td", null, r.label, r.unit ? h("span", { class: "unit" }, ` ${r.unit}`) : null),
+        h("td", null, r.label, r.unit ? h("span", { class: "unit" }, ` ${r.unit}`) : null, channelNote(r)),
         h("td", null, r.role), h("td", null, r.fill), h("td", null, r.max_gap), h("td", null, r.scale),
         h("td", null, r.coverage || "—"), h("td", null, r.gaps || "—"), h("td", null, r.alone || "—"),
         h("td", null, r.longest_gap || "—")))));
@@ -439,6 +451,7 @@ export async function mount(container) {
     const parts = [];
     const badges = [badge(d.state_label, `state-${d.state}`)];
     if (d.superseded) badges.push(badge("superseded", "muted"));
+    if (d.stranded) badges.push(badge("stranded", "error"));
     if (d.edited_after_build) badges.push(badge("edited after build", "warn"));
     parts.push(h("div", { class: "detail-head" },
       h("div", { class: "grow" },
@@ -452,6 +465,13 @@ export async function mount(container) {
       parts.push(h("div", { class: "notice error" },
         `${d.last_job.label} ${d.last_job.state} (${d.last_job.finished || d.last_job.created}): ` +
         `${d.last_job.error || ""}`));
+    }
+    if (d.stranded) {
+      parts.push(h("div", { class: "notice error" },
+        "⚠ Stranded: a model whose outputs this data set reads was deleted. The built data is " +
+        "kept and models can still be trained on it, but it cannot be rebuilt and its models " +
+        "cannot run live. “Edit as new version” and remove or replace the channel (Replace " +
+        "with…); then port the models there."));
     }
     if (d.flags.length) {
       parts.push(h("div", { class: "notice warn" },

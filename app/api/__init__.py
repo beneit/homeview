@@ -39,13 +39,13 @@ def create_blueprint():
     # Imported here rather than at the top so that the submodules can import
     # from app.api.common without a cycle through this package.
     from app.api import (actuators, automations, dashboard, floorplan, models,
-                         modes, sensors, system)
+                         modes, sensors, system, variables)
 
     api = Blueprint("api", __name__)
     api.add_url_rule("/capabilities", view_func=capabilities)
     api.add_url_rule("/config", view_func=config)
     for module in (dashboard, sensors, actuators, automations, floorplan,
-                   modes, system, models):
+                   modes, system, models, variables):
         api.register_blueprint(module.bp)
 
     @api.errorhandler(HTTPException)

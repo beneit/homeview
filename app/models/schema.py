@@ -21,6 +21,18 @@ Principles carried out here:
 
 Errors are ``{path: message}`` with dotted paths ("horizons.3",
 "channels.1.max_gap"), the names the form shows them next to.
+
+A channel is one of three kinds (designs/variables-design.md, "Variables in
+data sets"):
+
+    {"node", "field", "role", "fill", "max_gap", "scale"}          a sensor field
+    {"var", "output", "role", "scale", "program", "source_hash"}   a formula variable,
+                                                                   frozen into a program
+    {"model", "uid", "output", "view"?, "role": "input", "fill",
+     "max_gap", "scale"}                                           a model output
+
+Any of them may carry ``replaces``: the channel it stands in for in this
+version (the port maps the model's fitted columns to it).
 """
 
 import copy
@@ -67,7 +79,8 @@ _DATASET_ORDER = ("id", "lineage", "version", "parent", "revision", "name",
                   "created", "start", "end", "horizons", "frequency",
                   "sample_stride", "channels", "inputs", "split",
                   "live_half_life", "exclusions")
-_CHANNEL_ORDER = ("node", "field", "role", "fill", "max_gap", "scale")
+_CHANNEL_ORDER = ("node", "field", "var", "model", "uid", "output", "view", "role", "fill",
+                  "max_gap", "scale", "program", "source_hash", "replaces")
 _EXCLUSION_ORDER = ("id", "source", "start", "end", "nodes", "note")
 _MODEL_ORDER = ("id", "uid", "name", "dataset", "model", "params", "target_mode",
                 "inputs", "options", "active", "every")
@@ -256,8 +269,54 @@ def channel_catalog(device_config):
 # ---------------------------------------------------------------------- #
 #  Small accessors on a data set config                                  #
 # ---------------------------------------------------------------------- #
+def channel_kind(ch):
+    """``"sensor"``, ``"var"`` (a formula channel) or ``"model"`` (a model output)."""
+    if ch.get("model") is not None:
+        return "model"
+    if ch.get("var") is not None:
+        return "var"
+    return "sensor"
+
+
 def channel_key(ch):
+    """The channel's text form (app/signals/refs.py): ``nRF52_3.Temperature``,
+    ``var:living_dt.dt``, ``model:outdoor_gbm.nRF52_4.Temperature+1h[issued]``.
+    Raises KeyError for a channel without its reference."""
+    k = channel_kind(ch)
+    if k == "var":
+        return f"var:{ch['var']}.{ch['output']}"
+    if k == "model":
+        text = f"model:{ch['model']}.{ch['output']}"
+        return text + "[issued]" if (ch.get("view") or "target") == "issued" else text
     return f"{ch['node']}.{ch['field']}"
+
+
+def ref_part(ch):
+    """Only the reference keys of a channel (what ``replaces`` compares)."""
+    k = channel_kind(ch)
+    if k == "var":
+        return {"var": ch.get("var"), "output": ch.get("output")}
+    if k == "model":
+        out = {"model": ch.get("model"), "uid": ch.get("uid"), "output": ch.get("output")}
+        if (ch.get("view") or "target") != "target":
+            out["view"] = ch.get("view")
+        return out
+    return {"node": ch.get("node"), "field": ch.get("field")}
+
+
+def input_fill(ch):
+    """
+    The fill that decides a channel's input column (:func:`hold_column` in
+    dataset.py). A formula channel always has a separate ``|hold`` column,
+    evaluated on its leaves' hold values, so it counts as ``linear`` here.
+    """
+    return "linear" if channel_kind(ch) == "var" else ch.get("fill")
+
+
+def program_leaves(ch):
+    program = ch.get("program") if isinstance(ch.get("program"), dict) else {}
+    inputs = program.get("inputs") if isinstance(program.get("inputs"), dict) else {}
+    return {a: leaf for a, leaf in inputs.items() if isinstance(leaf, dict)}
 
 
 def target_channels(cfg):
@@ -269,12 +328,24 @@ def input_channels(cfg):
 
 
 def dataset_nodes(cfg):
-    return {c.get("node") for c in cfg.get("channels") or () if c.get("node")}
+    """Every sensor node the data set reads: its sensor channels and the
+    sensor leaves of its formula channels (node-specific exclusions apply
+    to them)."""
+    nodes = set()
+    for c in cfg.get("channels") or ():
+        if not isinstance(c, dict):
+            continue
+        if c.get("node") and channel_kind(c) == "sensor":
+            nodes.add(c["node"])
+        for leaf in program_leaves(c).values():
+            if leaf.get("node") and leaf.get("model") is None:
+                nodes.add(leaf["node"])
+    return nodes
 
 
 def lineage_key(cfg):
     """What a lineage *is*: its targets and its horizons."""
-    targets = sorted(channel_key(c) for c in target_channels(cfg))
+    targets = sorted(_target_identity(c) for c in target_channels(cfg))
     horizons = []
     for h in cfg.get("horizons") or ():
         try:
@@ -282,6 +353,16 @@ def lineage_key(cfg):
         except ValueError:
             horizons.append(str(h))
     return {"targets": targets, "horizons": sorted(horizons, key=str)}
+
+
+def _target_identity(ch):
+    """A target as a lineage sees it: a formula target is its frozen formula
+    too, so a changed formula for a target makes a new data set."""
+    key = channel_key(ch)
+    if channel_kind(ch) == "var" and isinstance(ch.get("program"), dict):
+        from app.signals.graph import program_hash
+        key += "#" + program_hash(ch["program"])[:12]
+    return key
 
 
 def data_fields(cfg):
@@ -292,6 +373,11 @@ def data_fields(cfg):
     """
     out = {k: v for k, v in (cfg or {}).items()
            if k not in BEHAVIOUR_FIELDS and k not in BOOKKEEPING_FIELDS}
+    # A formula channel's source_hash is bookkeeping (what the variable was
+    # when it was frozen); its program is data.
+    if isinstance(out.get("channels"), list):
+        out["channels"] = [{k: v for k, v in ch.items() if k != "source_hash"}
+                           if isinstance(ch, dict) else ch for ch in out["channels"]]
     if isinstance(out.get("exclusions"), list):
         out["exclusions"] = [{k: v for k, v in ex.items() if k != "note"}
                              if isinstance(ex, dict) else ex
@@ -433,6 +519,91 @@ def _multiple(seconds, freq, path, errors, what="the frequency"):
         errors.setdefault(path, f"not a multiple of {what} ({format_duration(freq)})")
 
 
+def _gap(value, path, errors, freq):
+    gap = _duration_field(value, path, errors)
+    if gap is not None and freq and gap < freq:
+        errors[path] = f"must be at least the frequency ({format_duration(freq)})"
+    return gap
+
+
+def _validate_channel(ch, p, catalog, freq, errors):
+    """One channel of any kind; returns it normalised (durations canonical)."""
+    from app.signals import graph
+    from app.signals.refs import parse_output, shape_errors, VIEWS
+    item = dict(ch)
+    kind = channel_kind(ch)
+    if ch.get("role") not in ROLES:
+        errors[f"{p}.role"] = f"must be one of {', '.join(ROLES)}"
+    if not isinstance(ch.get("scale"), bool):
+        errors[f"{p}.scale"] = "must be true or false"
+    if kind == "sensor":
+        node, field = ch.get("node"), ch.get("field")
+        if not node or not field:
+            errors[p] = "node and field are required"
+        elif catalog is not None and node not in catalog:
+            errors[f"{p}.node"] = f"unknown device {node!r}"
+        elif catalog is not None and field not in catalog[node]:
+            errors[f"{p}.field"] = f"{node} has no numeric field {field!r}"
+    elif kind == "model":
+        if not ch.get("output") or not ch.get("uid"):
+            errors[p] = "model, uid and output are required"
+        else:
+            try:
+                parse_output(ch["output"])
+            except ValueError as e:
+                errors[f"{p}.output"] = str(e)
+        if (ch.get("view") or "target") not in VIEWS:
+            errors[f"{p}.view"] = f"must be one of {', '.join(VIEWS)}"
+        if ch.get("role") in TARGET_ROLES:
+            errors[f"{p}.role"] = ("a model output can only be an input: predicting another "
+                                   "model's output would tie the targets to a model that can "
+                                   "be retrained under them")
+    else:
+        if not ch.get("output"):
+            errors[p] = "var and output are required"
+        for key in ("fill", "max_gap"):
+            if key in ch:
+                errors[f"{p}.{key}"] = ("a formula channel has none of its own: its inputs' "
+                                        "are in its program")
+        program = ch.get("program")
+        if program is None:
+            errors[f"{p}.program"] = "the frozen formula is missing (resolve fills it in)"
+        else:
+            problems = graph.program_errors(program, ch.get("output"), f"{p}.program")
+            errors.update(problems)
+            if isinstance(program, dict) and isinstance(program.get("inputs"), dict):
+                norm = {}
+                for alias, leaf in program["inputs"].items():
+                    leaf = dict(leaf) if isinstance(leaf, dict) else leaf
+                    lp = f"{p}.program.inputs.{alias}"
+                    if isinstance(leaf, dict) and leaf.get("model") is None:
+                        n, f = leaf.get("node"), leaf.get("field")
+                        if catalog is not None and n and n not in catalog:
+                            errors[f"{lp}.node"] = f"unknown device {n!r}"
+                        elif catalog is not None and n and f not in catalog[n]:
+                            errors[f"{lp}.field"] = f"{n} has no numeric field {f!r}"
+                    if isinstance(leaf, dict) and f"{lp}.max_gap" not in errors:
+                        gap = _gap(leaf.get("max_gap"), f"{lp}.max_gap", errors, freq)
+                        if gap is not None:
+                            leaf["max_gap"] = format_duration(gap)
+                    norm[alias] = leaf
+                item["program"] = dict(program, inputs=norm)
+        if not isinstance(ch.get("source_hash"), str):
+            errors[f"{p}.source_hash"] = "missing (resolve fills it in)"
+    if kind != "var":
+        if ch.get("fill") not in FILLS:
+            errors[f"{p}.fill"] = f"must be one of {', '.join(FILLS)}"
+        gap = _gap(ch.get("max_gap"), f"{p}.max_gap", errors, freq)
+        if gap is not None:
+            item["max_gap"] = format_duration(gap)
+    if "replaces" in ch:
+        problem = shape_errors(ch["replaces"]) if isinstance(ch["replaces"], dict) \
+            else "must be a signal reference"
+        if problem:
+            errors[f"{p}.replaces"] = problem
+    return item
+
+
 def validate_dataset(cfg, catalog=None, tz=DEFAULT_TZ):
     """
     Check a complete data set config, as saved (every default resolved).
@@ -507,29 +678,14 @@ def validate_dataset(cfg, catalog=None, tz=DEFAULT_TZ):
         if not isinstance(ch, dict):
             errors[p] = "must be an object"
             continue
-        node, field = ch.get("node"), ch.get("field")
-        if not node or not field:
-            errors[p] = "node and field are required"
-        elif catalog is not None and node not in catalog:
-            errors[f"{p}.node"] = f"unknown device {node!r}"
-        elif catalog is not None and field not in catalog[node]:
-            errors[f"{p}.field"] = f"{node} has no numeric field {field!r}"
-        key = (node, field)
-        if key in seen:
-            errors[p] = f"{node}.{field} is listed twice"
+        item = _validate_channel(ch, p, catalog, freq, errors)
+        try:
+            key = channel_key(ch)
+        except KeyError:
+            key = None
+        if key is not None and key in seen:
+            errors[p] = f"{key} is listed twice"
         seen.add(key)
-        if ch.get("role") not in ROLES:
-            errors[f"{p}.role"] = f"must be one of {', '.join(ROLES)}"
-        if ch.get("fill") not in FILLS:
-            errors[f"{p}.fill"] = f"must be one of {', '.join(FILLS)}"
-        if not isinstance(ch.get("scale"), bool):
-            errors[f"{p}.scale"] = "must be true or false"
-        gap = _duration_field(ch.get("max_gap"), f"{p}.max_gap", errors)
-        if gap is not None and freq and gap < freq:
-            errors[f"{p}.max_gap"] = f"must be at least the frequency ({format_duration(freq)})"
-        item = dict(ch)
-        if gap is not None:
-            item["max_gap"] = format_duration(gap)
         norm_channels.append(_ordered(item, _CHANNEL_ORDER))
     out["channels"] = norm_channels
     if channels and not any(c.get("role") in TARGET_ROLES for c in channels
@@ -632,8 +788,82 @@ def default_max_gap(role, horizons_seconds):
     return DEFAULTS["max_gap"]
 
 
+def _channel_defaults(ch, hz_seconds, catalog, signals):
+    """The defaults resolve fills into a channel of any kind."""
+    kind = channel_kind(ch)
+    if kind == "sensor":
+        info = ((catalog or {}).get(ch.get("node")) or {}).get(ch.get("field")) if catalog else None
+        return {"fill": info["fill"] if info else None, "scale": info["scale"] if info else None,
+                "max_gap": default_max_gap(ch.get("role"), hz_seconds)}
+    info = signals.resolve(ref_part(ch)) if signals is not None else None
+    good = info is not None and not info["error"]
+    if kind == "model":
+        return {"fill": "step", "scale": info["scale"] if good else None,
+                "max_gap": info["max_gap"] if good else None}
+    return {"scale": info["scale"] if good else None}
+
+
+def _resolve_formula(ch, p, inherited, as_, touched_set, signals, errors, hints):
+    """
+    Freeze a formula channel's program from the variable's current
+    definition, or keep the frozen copy:
+
+    - kept as it is when saving (every value counts as chosen) or without a
+      signal catalog;
+    - kept for a target in a new version: a target's formula is part of
+      what the lineage is (a changed one needs New data set from template);
+    - otherwise frozen afresh, so the form always shows the current
+      formula. Leaf ``fill`` and ``max_gap`` the user chose (touched, or
+      inherited from the version it derives from) are carried over.
+    """
+    from app.signals.graph import ExpandError, expand, program_hash
+    from app.signals.refs import ref_of
+    frozen = ch.get("program") if isinstance(ch.get("program"), dict) else None
+    keep = signals is None or (touched_set is None and frozen is not None)
+    target_kept = (as_ in ("version", "refresh") and inherited is not None
+                   and ch.get("role") in TARGET_ROLES and isinstance(inherited.get("program"), dict))
+    if target_kept:
+        keep = True
+        frozen = inherited["program"]
+        ch["program"] = copy.deepcopy(frozen)
+        ch["source_hash"] = inherited.get("source_hash") or program_hash(frozen)
+    fresh = None
+    if signals is not None:
+        try:
+            fresh = expand({"var": ch.get("var"), "output": ch.get("output")}, signals)
+        except ExpandError as e:
+            if frozen is None:
+                errors[p] = str(e)
+            else:
+                hints[p] = f"{e}: the frozen formula is kept"
+    if target_kept and fresh is not None and program_hash(fresh) != program_hash(frozen):
+        hints[p] = ("the variable has changed since: a target's formula is fixed within a "
+                    "lineage; New data set from template freezes the current one")
+    if not keep and fresh is not None:
+        old_leaves = (frozen or {}).get("inputs") or {}
+        base_leaves = program_leaves(inherited) if inherited else {}
+        for alias, leaf in fresh["inputs"].items():
+            old = old_leaves.get(alias)
+            if not isinstance(old, dict) or ref_of(old) != ref_of(leaf):
+                continue
+            for name in ("fill", "max_gap"):
+                path = f"{p}.program.inputs.{alias}.{name}"
+                b = base_leaves.get(alias)
+                inherited_choice = (b is not None and ref_of(b) == ref_of(leaf)
+                                    and b.get(name) == old.get(name) and old.get(name) != leaf[name])
+                if old.get(name) is not None and (touched_set is None or path in touched_set
+                                                  or inherited_choice):
+                    leaf[name] = old[name]
+        ch["program"] = fresh
+        ch["source_hash"] = program_hash(fresh)
+    if isinstance(ch.get("program"), dict) and not isinstance(ch.get("source_hash"), str):
+        ch["source_hash"] = program_hash(ch["program"])
+    ch.pop("fill", None)
+    ch.pop("max_gap", None)
+
+
 def resolve(draft, touched=None, base=None, as_=None, *, catalog=None,
-            global_exclusions=(), now=None, tz=DEFAULT_TZ):
+            global_exclusions=(), now=None, tz=DEFAULT_TZ, signals=None):
     """
     Fill every default into a data set draft, and say what is wrong with it.
 
@@ -649,6 +879,11 @@ def resolve(draft, touched=None, base=None, as_=None, *, catalog=None,
             version, refresh). Its channels keep their values.
         as_ (str | None): ``"version"``, ``"refresh"``, ``"template"`` or None.
         catalog (dict): :func:`channel_catalog`.
+        signals (app.signals.catalog.Catalog): every signal of the three
+            kinds, for the defaults of formula and model-output channels,
+            to freeze formula channels, and to name references that no
+            longer resolve (a deleted model). None: those channels are
+            checked for their shape only.
         global_exclusions (list): the global exclusions, for the prefill.
         now (Timestamp): for a missing ``end``; the current time by default.
 
@@ -661,8 +896,12 @@ def resolve(draft, touched=None, base=None, as_=None, *, catalog=None,
     errors, hints = {}, {}
     touched_set = None if touched is None else set(touched)
     now = parse_time(now) if now is not None else now_utc()
-    base_channels = {(c.get("node"), c.get("field")): c
-                     for c in (base or {}).get("channels") or ()}
+    base_channels = {}
+    for c in (base or {}).get("channels") or ():
+        try:
+            base_channels[channel_key(c)] = c
+        except (KeyError, TypeError, AttributeError):
+            continue
     # What resolve would have given the base's channels: a base value that
     # differs from it was chosen by someone, and sticks; one that equals it
     # keeps following the defaults.
@@ -675,9 +914,7 @@ def resolve(draft, touched=None, base=None, as_=None, *, catalog=None,
             except ValueError:
                 pass
         for key, c in base_channels.items():
-            info = ((catalog or {}).get(key[0]) or {}).get(key[1]) or {}
-            base_defaults[key] = {"fill": info.get("fill"), "scale": info.get("scale"),
-                                  "max_gap": default_max_gap(c.get("role"), base_hz)}
+            base_defaults[key] = _channel_defaults(c, base_hz, catalog, signals)
 
     def keep(path, present):
         """Keep a derived value that is present? (else recompute)"""
@@ -734,26 +971,36 @@ def resolve(draft, touched=None, base=None, as_=None, *, catalog=None,
         d["sample_stride"] = d["frequency"]
 
     channels = []
+    unresolved = set()      # channels whose signal is gone: one error, not one per default
     for i, ch in enumerate(d.get("channels") or []):
         if not isinstance(ch, dict):
             channels.append(ch)
             continue
         ch = dict(ch)
         p = f"channels.{i}"
-        key = (ch.get("node"), ch.get("field"))
+        kind = channel_kind(ch)
+        try:
+            key = channel_key(ch)
+        except KeyError:
+            key = None
         inherited = base_channels.get(key)
-        info = ((catalog or {}).get(key[0]) or {}).get(key[1]) if catalog else None
         ch.setdefault("role", DEFAULTS["role"])
-        for name, default in (
-                ("fill", info["fill"] if info else None),
-                ("scale", info["scale"] if info else None),
-                ("max_gap", default_max_gap(ch.get("role"), hz_seconds))):
+        defaults = _channel_defaults(ch, hz_seconds, catalog, signals)
+        for name, default in defaults.items():
             present = ch.get(name) is not None
             if inherited is not None and present and inherited.get(name) == ch.get(name) \
                     and ch.get(name) != base_defaults.get(key, {}).get(name):
                 continue    # a choice made in the version it derives from
             if not keep(f"{p}.{name}", present) and default is not None:
                 ch[name] = default
+        if kind == "var":
+            _resolve_formula(ch, p, inherited, as_, touched_set, signals, errors, hints)
+        elif kind == "model" and signals is not None:
+            from app.signals.refs import ref_of
+            info = signals.resolve(ref_of(ch))
+            if info["error"]:
+                errors.setdefault(p, info["error"])
+                unresolved.add(p)
         channels.append(ch)
     d["channels"] = channels
 
@@ -790,6 +1037,8 @@ def resolve(draft, touched=None, base=None, as_=None, *, catalog=None,
 
     resolved, problems = validate_dataset(d, catalog, tz)
     for k, v in problems.items():
+        if any(k.startswith(p + ".") for p in unresolved):
+            continue
         errors.setdefault(k, v)
     # Keep bookkeeping fields only where the draft had them.
     resolved = {k: v for k, v in resolved.items()

@@ -261,6 +261,11 @@ def port(store, model_id, ds_id, *, progress=None, now=None):
     result = check(cfg, meta, ds_cfg, has_data=has_data, test_period=test_period)["port"]
     _blocked(result, "port")
 
+    mapping = result.get("mapping") or {}
+    if meta is not None and mapping:
+        apply_mapping(meta, mapping)
+    if mapping and isinstance((cfg.get("inputs") or {}).get("channels"), list):
+        cfg["inputs"]["channels"] = [mapping.get(c, c) for c in cfg["inputs"]["channels"]]
     if meta is not None:
         progress(0.1, f"loading {ds_id}")
         ds_cfg, info, segments_df = _dataset(store, ds_id)
@@ -271,15 +276,42 @@ def port(store, model_id, ds_id, *, progress=None, now=None):
         progress(0.5, "evaluating on the test part")
         meta["test"] = _test_block(estimator, meta, ds_id, ds_cfg, segments_df,
                                    parts["test"], tz, now, store, overlaps)
-        meta["history"].append({"action": "port", "from": cfg["dataset"], "dataset": ds_id,
-                                "generation": meta["generation"],
-                                "warnings": result["warnings"],
-                                "at": format_time(now, store.tz)})
+        entry = {"action": "port", "from": cfg["dataset"], "dataset": ds_id,
+                 "generation": meta["generation"], "warnings": result["warnings"],
+                 "at": format_time(now, store.tz)}
+        if mapping:
+            entry["substitutions"] = mapping
+        meta["history"].append(entry)
         write_json(store.meta_path(model_id), meta)
 
     cfg["dataset"] = ds_id
     write_json(store.model_path(model_id), cfg)
     progress(1.0, "ported")
+    return meta
+
+
+def apply_mapping(meta, mapping):
+    """
+    A port with substitutions (``replaces``): the fitted columns of an old
+    channel become the new channel's, every lag; the model's own scaler
+    keeps the old channel's mean and sigma under the new key (right for a
+    true stand-in), and the fitted config says what the model now reads.
+    """
+    from app.models.framing import lag_name
+    for f in meta.get("features") or ():
+        if f.get("channel") in mapping:
+            f["channel"] = mapping[f["channel"]]
+            f["name"] = lag_name(f["channel"], f["lag"])
+    scaler = meta.get("scaler") or {}
+    for old, new in mapping.items():
+        if old in scaler:
+            scaler[new] = scaler.pop(old)
+    selection = meta.get("inputs") or {}
+    if isinstance(selection.get("channels"), list):
+        selection["channels"] = [mapping.get(c, c) for c in selection["channels"]]
+    fitted = (meta.get("config") or {}).get("inputs") or {}
+    if isinstance(fitted.get("channels"), list):
+        fitted["channels"] = [mapping.get(c, c) for c in fitted["channels"]]
     return meta
 
 

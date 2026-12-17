@@ -18,6 +18,12 @@
  * field, and what is locked. The page shows the answer in every field the
  * user is not typing in. Saving posts the draft as it was last shown, and
  * the server resolves it once more, so what is saved is what the form showed.
+ *
+ * A channel is a sensor, a formula variable (ƒ, frozen by the server into
+ * a program whose inputs get their own fill and max gap here) or a model
+ * output (◆, an input only). In a new version, "Replace with…" swaps a
+ * channel for another signal and records what it stands in for, so the
+ * port can map the models' fitted inputs to it.
  */
 import * as api from "../api.js";
 import * as ui from "../ui.js";
@@ -38,6 +44,27 @@ const localInput = (iso) => (typeof iso === "string" ? iso.slice(0, 16) : "");
 const localText = (iso) => localInput(iso).replace("T", " ") || "—";
 const listText = (value) => (Array.isArray(value) ? value.join(", ") : value || "");
 const listValue = (text) => text.split(/[,;\s]+/).filter(Boolean);
+
+/**
+ * A channel's reference (what identifies it), whatever its kind, with the
+ * keys in the order the server writes them, so two references compare as
+ * JSON text.
+ */
+function refOf(c) {
+  if (c.model) {
+    const out = { model: c.model, uid: c.uid, output: c.output };
+    if (c.view && c.view !== "target") out.view = c.view;
+    return out;
+  }
+  if (c.var) return { var: c.var, output: c.output };
+  return { node: c.node, field: c.field };
+}
+const keyOf = (c) => JSON.stringify(refOf(c));
+const kindOf = (c) => (c.model ? "model" : c.var ? "var" : "sensor");
+const hasRef = (c) => !!(c && ((c.node && c.field) || (c.var && c.output) || (c.model && c.output)));
+/** Everything that follows from the reference, dropped when it changes. */
+const DERIVED = ["node", "field", "var", "output", "model", "uid", "view", "fill", "max_gap", "scale",
+  "program", "source_hash", "replaces"];
 const numberValue = (text) => (text.trim() === "" ? null : Number(text));
 
 const EXPLAIN = {
@@ -138,8 +165,9 @@ export async function openDatasetForm(slot, { mode, from = null, keep = "start" 
   const locked = first.locked || [];
   const lockHorizons = locked.includes("horizons");
   const lockedKeys = new Set(locked.includes("channels[role=target|both]")
-    ? (draft.channels || []).filter((c) => TARGET_ROLES.includes(c.role)).map((c) => `${c.node}.${c.field}`)
+    ? (draft.channels || []).filter((c) => TARGET_ROLES.includes(c.role)).map(keyOf)
     : []);
+  const canReplace = mode === "version" || mode === "refresh";
 
   const close = register(slot, () => {
     closed = true;
@@ -185,11 +213,15 @@ export async function openDatasetForm(slot, { mode, from = null, keep = "start" 
     else await pending;
   }
 
+  /** What the channel rows are drawn from: a change re-draws them. */
+  const channelShape = () => JSON.stringify((draft.channels || []).map((c) => [keyOf(c), c.role,
+    Object.keys((c.program && c.program.inputs) || {}), c.replaces ? keyOf(c.replaces) : null]));
+  let shownShape = null;
+
   function apply(result) {
     draft = structuredClone(result.resolved);
     prefill = (result.prefill && result.prefill.exclusions) || [];
-    // (+1: the empty row at the end)
-    if ((draft.channels || []).length + 1 !== channelsBody.children.length) renderChannels();
+    if (channelShape() !== shownShape && !channelsBody.contains(document.activeElement)) renderChannels();
     renderExclusionsIfChanged();
     refreshBindings();
     board.show(result.errors, result.hints);
@@ -249,8 +281,12 @@ export async function openDatasetForm(slot, { mode, from = null, keep = "start" 
 
   /* ---- channels --------------------------------------------------------- */
   const channelOptions = options.channels.map((c) => ({
-    label: c.label, value: { node: c.node, field: c.field }, group: c.group,
+    label: c.label, value: c.ref, group: c.group, kind: c.kind,
   }));
+  const labelOfRef = new Map(options.channels.map((c) => [JSON.stringify(c.ref), c.label]));
+  const refLabel = (ref) => labelOfRef.get(JSON.stringify(refOf(ref))) ||
+    (ref.model ? `◆ ${ref.model} · ${ref.output}${ref.view === "issued" ? " (issued)" : ""} (gone)`
+      : ref.var ? `ƒ var:${ref.var}.${ref.output}` : `${ref.node}.${ref.field}`);
   const channelsBody = h("div", { class: "channel-rows" });
 
   // Filters for the sensor picker, one per unit (as the dashboard's
@@ -272,17 +308,17 @@ export async function openDatasetForm(slot, { mode, from = null, keep = "start" 
       h("button", { class: "btn chip", onclick: () => setAllGroups(true) }, "all"),
       h("button", { class: "btn chip", onclick: () => setAllGroups(false) }, "none")));
   const pickerFilter = (option) => shownGroups.has(option.group);
-  /** Row i's list: the shown units, without the sensors other rows have. */
-  const filterFor = (i) => (option) => pickerFilter(option) && !(draft.channels || []).some((c, j) =>
-    j !== i && c.node === option.value.node && c.field === option.value.field);
+  /** Row i's list: the shown units, without the signals other rows have. */
+  const filterFor = (i, extra = () => true) => (option) => pickerFilter(option) && extra(option) &&
+    !(draft.channels || []).some((c, j) => j !== i && keyOf(c) === JSON.stringify(option.value));
 
-  // The sensor picked last: a new row's list opens there.
+  // The signal picked last: a new row's list opens there.
   let lastPicked = null;
   const anchorFor = (i) => () => {
     if (lastPicked) return lastPicked;
     for (let j = i - 1; j >= 0; j -= 1) {
       const c = draft.channels[j];
-      if (c && c.node && c.field) return { node: c.node, field: c.field };
+      if (hasRef(c)) return refOf(c);
     }
     return null;
   };
@@ -303,28 +339,51 @@ export async function openDatasetForm(slot, { mode, from = null, keep = "start" 
     }
   }
 
+  /** Put another signal in row i; its fill, scale and max gap follow its own defaults. */
+  function setSignal(i, ref, extra = {}) {
+    const c = draft.channels[i];
+    DERIVED.forEach((k) => delete c[k]);
+    Object.assign(c, ref, extra);
+    if (ref.model) c.role = "input";
+    lastPicked = refOf(ref);
+    untouchChannel(i);
+    touch(`channels.${i}.signal`);
+    renderChannels();
+    renderExclusionsIfChanged();
+  }
+
+  /** A formula channel's inputs: each with its own fill and max gap. */
+  function leafRows(ch, p) {
+    const program = ch.program || {};
+    const leaves = Object.entries(program.inputs || {});
+    if (!leaves.length) {
+      return h("div", { class: "leaf-rows meta" }, ch.program ? "no inputs" : "the formula is frozen when the form is checked…");
+    }
+    return h("div", { class: "leaf-rows" },
+      leaves.map(([alias, leaf]) => h("div", { class: "cells" },
+        h("span", { class: "meta" }, `${alias} =`), h("span", null, refLabel(leaf)),
+        choice(`${p}.program.inputs.${alias}.fill`, options.fills),
+        h("label", { class: "inline" }, "max gap ", input(`${p}.program.inputs.${alias}.max_gap`, { cls: "short" })))),
+      (program.steps || []).length ? h("div", { class: "meta" }, "computes: ",
+        program.steps.map((st) => h("code", null, `${st.name} = ${st.expr}`)).flatMap((c, k) => (k ? ["; ", c] : [c])))
+        : null,
+      board.slot(`${p}.program`));
+  }
+
   function channelRow(ch, i) {
     const p = `channels.${i}`;
-    const key = ch.node && ch.field ? `${ch.node}.${ch.field}` : null;
+    const kind = kindOf(ch);
+    const key = hasRef(ch) ? keyOf(ch) : null;
     const isLocked = key !== null && lockedKeys.has(key);
-    const picker = ui.searchSelect(channelOptions, key ? { node: ch.node, field: ch.field } : null, (value) => {
-      const c = draft.channels[i];
-      c.node = value.node;
-      c.field = value.field;
-      // A different sensor: its fill, scale and max_gap follow its own defaults.
-      delete c.fill;
-      delete c.scale;
-      delete c.max_gap;
-      lastPicked = { node: value.node, field: value.field };
-      untouchChannel(i);
-      touch(`${p}.node`);
-      renderExclusionsIfChanged();
-    }, { placeholder: "sensor · field", filter: filterFor(i), anchor: anchorFor(i) });
+    const picker = ui.searchSelect(channelOptions, key ? refOf(ch) : null, (value) => setSignal(i, value),
+      { placeholder: "sensor, variable or forecast", filter: filterFor(i), anchor: anchorFor(i) });
+    if (key && !labelOfRef.has(key)) picker.querySelector("input").value = refLabel(ch);
     if (isLocked) {
       picker.querySelector("input").disabled = true;
       picker.title = "a target of this lineage";
     }
-    const roles = isLocked ? options.roles.filter((r) => TARGET_ROLES.includes(r.value)) : options.roles;
+    let roles = isLocked ? options.roles.filter((r) => TARGET_ROLES.includes(r.value)) : options.roles;
+    if (kind === "model") roles = options.roles.filter((r) => r.value === "input");
     const remove = h("button", {
       class: "arrow", disabled: isLocked,
       title: isLocked ? "the targets are fixed within a lineage" : "Remove this channel",
@@ -337,32 +396,53 @@ export async function openDatasetForm(slot, { mode, from = null, keep = "start" 
       renderExclusionsIfChanged();
       schedule();
     });
+    // Replace with… (a new version): another signal stands in for this one.
+    let replaceBox = null;
+    let replaceButton = null;
+    if (canReplace && key && !isLocked && !TARGET_ROLES.includes(ch.role)) {
+      replaceBox = h("div", { class: "cells", hidden: true });
+      replaceButton = h("button", { class: "btn chip", title: "Another signal stands in for this one: " +
+        "the models on the previous version are ported to it as if it were the same input" }, "Replace with…");
+      replaceButton.addEventListener("click", () => {
+        if (!replaceBox.hidden) { replaceBox.hidden = true; return; }
+        const old = refOf(ch.replaces || ch);
+        ui.replace(replaceBox, h("span", { class: "meta" }, "stands in for it:"),
+          ui.searchSelect(channelOptions, null, (value) => setSignal(i, value, { role: ch.role, replaces: old }),
+            { placeholder: "the signal that replaces it", filter: filterFor(i, (o) => JSON.stringify(o.value) !== key) }));
+        replaceBox.hidden = false;
+        replaceBox.querySelector("input").focus();
+      });
+    }
+    const cells = [picker, choice(`${p}.role`, roles)];
+    if (kind === "var") {
+      cells.push(h("span", { class: "meta", title: "a formula's fill and max gap are its inputs', below" }, "formula"));
+    } else {
+      cells.push(choice(`${p}.fill`, options.fills),
+        h("label", { class: "inline" }, "max gap ", input(`${p}.max_gap`, { cls: "short" })));
+    }
+    cells.push(checkbox(`${p}.scale`, "scaled"), replaceButton, remove);
     return h("div", { class: "channel-row" },
-      h("div", { class: "cells" },
-        picker,
-        choice(`${p}.role`, roles),
-        choice(`${p}.fill`, options.fills),
-        h("label", { class: "inline" }, "max gap ",
-          input(`${p}.max_gap`, { cls: "short" })),
-        checkbox(`${p}.scale`, "scaled"),
-        remove),
+      h("div", { class: "cells" }, cells),
+      ch.replaces ? h("div", { class: "meta" }, `↳ stands in for ${refLabel(ch.replaces)}`) : null,
+      replaceBox,
+      kind === "var" ? leafRows(ch, p) : null,
       board.slot(p));
   }
 
   /**
-   * The empty row at the end. It is not part of the draft: picking a sensor
+   * The empty row at the end. It is not part of the draft: picking a signal
    * in it adds the channel, and a new empty row appears below.
    */
   function newChannelRow() {
     const i = (draft.channels || []).length;
     const picker = ui.searchSelect(channelOptions, null, (value) => {
       draft.channels = draft.channels || [];
-      draft.channels.push({ node: value.node, field: value.field, role: "input" });
-      lastPicked = { node: value.node, field: value.field };
-      touch(`channels.${i}.node`);
+      draft.channels.push({ ...value, role: "input" });
+      lastPicked = refOf(value);
+      touch(`channels.${i}.signal`);
       renderChannels();
       renderExclusionsIfChanged();
-    }, { placeholder: "add a sensor · field…", filter: filterFor(i), anchor: anchorFor(i) });
+    }, { placeholder: "add a sensor, variable or forecast…", filter: filterFor(i), anchor: anchorFor(i) });
     const remove = h("button", { class: "arrow", disabled: true, title: "nothing chosen yet" }, "✕");
     return h("div", { class: "channel-row new" }, h("div", { class: "cells" }, picker, remove));
   }
@@ -371,14 +451,23 @@ export async function openDatasetForm(slot, { mode, from = null, keep = "start" 
     bindings = bindings.filter((b) => !b.path.startsWith("channels."));
     board.drop("channels.");
     ui.replace(channelsBody, (draft.channels || []).map(channelRow), newChannelRow());
+    shownShape = channelShape();
   }
 
   /* ---- exclusions -------------------------------------------------------- */
   const exclusionsBox = h("div");
   let exclusionsShown = null;
 
+  /** The sensors' nodes the draft reads, directly or as formula inputs. */
   function draftNodes() {
-    return [...new Set((draft.channels || []).map((c) => c.node).filter(Boolean))];
+    const nodes = [];
+    (draft.channels || []).forEach((c) => {
+      if (kindOf(c) === "sensor" && c.node) nodes.push(c.node);
+      Object.values((c.program && c.program.inputs) || {}).forEach((leaf) => {
+        if (!leaf.model && leaf.node) nodes.push(leaf.node);
+      });
+    });
+    return [...new Set(nodes)];
   }
 
   function exclusionRow(ex, i) {

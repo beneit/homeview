@@ -156,7 +156,7 @@ def frame(grid, times, dataset_cfg, *, features=None, tz=schema.DEFAULT_TZ):
     """
     times = pd.DatetimeIndex(times)
     features = feature_specs(dataset_cfg) if features is None else features
-    fills = {schema.channel_key(c): c["fill"] for c in dataset_cfg["channels"]}
+    fills = {schema.channel_key(c): schema.input_fill(c) for c in dataset_cfg["channels"]}
     seg = (grid["segment"].reindex(times).to_numpy(dtype=float)
            if "segment" in grid else None)
 
@@ -176,7 +176,7 @@ def frame(grid, times, dataset_cfg, *, features=None, tz=schema.DEFAULT_TZ):
         y[spec["name"]] = _shifted(grid, spec["channel"], times, spec["horizon"], seg)
     for ch in schema.target_channels(dataset_cfg):
         key = schema.channel_key(ch)
-        base[key] = _shifted(grid, hold_column(key, ch["fill"]), times, 0, seg)
+        base[key] = _shifted(grid, hold_column(key, schema.input_fill(ch)), times, 0, seg)
     Y = pd.DataFrame(y, index=times, columns=[s["name"] for s in target_specs(dataset_cfg)])
     B = pd.DataFrame(base, index=times)
     return X, Y, B

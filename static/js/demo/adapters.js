@@ -1235,3 +1235,25 @@ export async function modelModels(params) {
 export async function modelModel(params) {
   throw new ApiError(`no model ${params.id}`, { status: 404 });
 }
+
+/* ------------------------------------------------------------------ *
+ *  Variables tab                                                      *
+ * ------------------------------------------------------------------ *
+ * Until the export bakes the demo variables (model design, build step
+ * 14), the tab shows its empty states, with every change greyed out.
+ */
+export async function variables() {
+  return { ok: true, variables: [], unreadable: [], version: "demo", source: false };
+}
+
+export async function variable(params) {
+  throw new ApiError(`no variable ${params.id}`, { status: 404 });
+}
+
+export async function variableModelOutputs() {
+  return { ok: true, models: [], version: "demo" };
+}
+
+export async function signals() {
+  return { ok: true, signals: [], groups: [] };
+}

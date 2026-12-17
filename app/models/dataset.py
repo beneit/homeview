@@ -110,29 +110,103 @@ def process_channel(values, seconds, fill, max_gap):
     return {"target": target, "hold": hold, "valid": valid, "hold_valid": hold_valid}
 
 
-def query_channels(source, cfg, start, stop, progress=None):
+def leaf_raw_key(leaf):
+    """The raw column of a formula channel's leaf: its text and aggregate."""
+    from app.signals.refs import text
+    return f"{text(leaf)}#{'mean' if leaf.get('fill') == 'linear' else 'last'}"
+
+
+def query_channels(source, cfg, start, stop, progress=None, generations=None):
     """
     Binned raw values of every channel, ``{key: ndarray}`` on the grid.
 
     One query per node and aggregate function, so the fields of one bucket
-    share a round trip.
+    share a round trip; the sensor leaves of formula channels are asked for
+    in the same queries (``leaf_raw_key``). Model outputs (channels and
+    leaves) are read through ``source.model_output``. A formula channel's
+    own raw column is its program on the raw leaf bins (no hold): what the
+    diagnosis counts as observed.
+
+    Args:
+        generations (dict | None): filled with ``{model-output text:
+            [generations present]}`` (build.json records them).
     """
+    from app.signals.graph import evaluate_program
+    from app.signals.refs import text, view
     freq = parse_duration(cfg["frequency"])
-    groups = {}
+    groups, models = {}, {}
+
+    def want(node, fn, field, key):
+        groups.setdefault((node, fn), {}).setdefault(field, []).append(key)
+
     for ch in cfg["channels"]:
-        fn = "mean" if ch["fill"] == "linear" else "last"
-        groups.setdefault((ch["node"], fn), []).append(ch["field"])
+        kind = schema.channel_kind(ch)
+        fn = "mean" if ch.get("fill") == "linear" else "last"
+        if kind == "sensor":
+            want(ch["node"], fn, ch["field"], schema.channel_key(ch))
+        elif kind == "model":
+            models[schema.channel_key(ch)] = ch
+        for leaf in schema.program_leaves(ch).values():
+            if leaf.get("model") is not None:
+                models[leaf_raw_key(leaf)] = leaf
+            else:
+                lfn = "mean" if leaf.get("fill") == "linear" else "last"
+                want(leaf["node"], lfn, leaf["field"], leaf_raw_key(leaf))
     labels = grid_labels(start, stop, freq)
     out = {}
+    steps = len(groups) + len(models)
     for i, ((node, fn), fields) in enumerate(sorted(groups.items())):
         if progress:
-            progress(i / max(len(groups), 1) * 0.5, f"querying {node}")
-        frame = source.binned(node, fields, start, stop, freq, fn)
+            progress(i / max(steps, 1) * 0.5, f"querying {node}")
+        frame = source.binned(node, list(fields), start, stop, freq, fn)
         frame = frame.reindex(labels)
-        for field in fields:
-            out[f"{node}.{field}"] = frame[field].to_numpy(dtype=float) \
+        for field, keys in fields.items():
+            values = frame[field].to_numpy(dtype=float) \
                 if field in frame else np.full(len(labels), np.nan)
+            for key in keys:
+                out[key] = values
+    for j, (key, ref) in enumerate(sorted(models.items())):
+        if progress:
+            progress((len(groups) + j) / max(steps, 1) * 0.5, f"querying model {ref['model']}")
+        frame = source.model_output(ref["model"], ref["output"], view(ref), start, stop, freq)
+        out[key] = frame["value"].reindex(labels).to_numpy(dtype=float)
+        if generations is not None:
+            gens = generations.setdefault(text(ref), set())
+            gens.update(frame.attrs.get("generations") or ())
+    for ch in cfg["channels"]:
+        if schema.channel_kind(ch) == "var":
+            leaves = {a: out[leaf_raw_key(leaf)] for a, leaf in schema.program_leaves(ch).items()}
+            out[schema.channel_key(ch)] = evaluate_program(ch["program"], ch["output"], leaves,
+                                                           labels, n=len(labels))
+    if generations is not None:
+        for k in list(generations):
+            generations[k] = sorted(generations[k])
     return labels, out
+
+
+def _exclusion_windows(cfg, labels):
+    """Each applicable exclusion as ``(mask, nodes)`` (nodes empty: all)."""
+    freq = parse_duration(cfg["frequency"])
+    seconds = schema.epoch_seconds(labels)
+    nodes = schema.dataset_nodes(cfg)
+    out = []
+    for ex in cfg.get("exclusions") or ():
+        ex_nodes = set(ex.get("nodes") or [])
+        if ex_nodes and not ex_nodes & nodes:
+            continue
+        a, b = schema.epoch(ex["start"]), schema.epoch(ex["end"])
+        out.append(((seconds - freq < b) & (seconds > a), ex_nodes))
+    return out
+
+
+def _node_mask(windows, node, n):
+    """Bins whose observations of ``node`` are dropped (None: a model
+    output, which only exclusions for every channel cover)."""
+    mask = np.zeros(n, dtype=bool)
+    for m, ex_nodes in windows:
+        if not ex_nodes or (node is not None and node in ex_nodes):
+            mask |= m
+    return mask
 
 
 def exclusion_masks(cfg, labels):
@@ -145,28 +219,51 @@ def exclusion_masks(cfg, labels):
     Returns:
         tuple: ``(excluded, per_channel)``: grid points no segment may
         contain, and ``{key: mask}`` of bins whose observations are dropped
-        (all channels, or those of the listed nodes).
+        (all channels, or those of the listed nodes; for a formula channel,
+        the bins where any of its sensor leaves is dropped).
     """
-    freq = parse_duration(cfg["frequency"])
-    seconds = schema.epoch_seconds(labels)
-    excluded = np.zeros(len(labels), dtype=bool)
-    per_channel = {schema.channel_key(c): np.zeros(len(labels), dtype=bool)
-                   for c in cfg["channels"]}
-    nodes = schema.dataset_nodes(cfg)
-    for ex in cfg.get("exclusions") or ():
-        ex_nodes = set(ex.get("nodes") or [])
-        if ex_nodes and not ex_nodes & nodes:
-            continue
-        a, b = schema.epoch(ex["start"]), schema.epoch(ex["end"])
-        mask = (seconds - freq < b) & (seconds > a)
-        excluded |= mask
-        for ch in cfg["channels"]:
-            if not ex_nodes or ch["node"] in ex_nodes:
-                per_channel[schema.channel_key(ch)] |= mask
+    n = len(labels)
+    windows = _exclusion_windows(cfg, labels)
+    excluded = np.zeros(n, dtype=bool)
+    for m, _ in windows:
+        excluded |= m
+    per_channel = {}
+    for ch in cfg["channels"]:
+        kind = schema.channel_kind(ch)
+        if kind == "var":
+            mask = np.zeros(n, dtype=bool)
+            for leaf in schema.program_leaves(ch).values():
+                mask |= _node_mask(windows, leaf.get("node") if leaf.get("model") is None
+                                   else None, n)
+        else:
+            mask = _node_mask(windows, ch["node"] if kind == "sensor" else None, n)
+        per_channel[schema.channel_key(ch)] = mask
     return excluded, per_channel
 
 
-def process(cfg, labels, raw, gap_override=None):
+def formula_columns(ch, labels, raw, windows, tz=schema.DEFAULT_TZ):
+    """
+    A formula channel's target and hold columns: its program evaluated on
+    the interpolated leaves and on the ``|hold`` leaves, each leaf with its
+    own fill, max_gap and exclusions (the rule of :func:`process_channel`).
+    Valid where the program is.
+    """
+    from app.signals.graph import evaluate_program
+    seconds = schema.epoch_seconds(labels)
+    target, hold = {}, {}
+    for alias, leaf in schema.program_leaves(ch).items():
+        values = raw[leaf_raw_key(leaf)].copy()
+        values[_node_mask(windows, leaf.get("node") if leaf.get("model") is None else None,
+                          len(labels))] = np.nan
+        result = process_channel(values, seconds, leaf["fill"], parse_duration(leaf["max_gap"]))
+        target[alias], hold[alias] = result["target"], result["hold"]
+    n = len(labels)
+    t = evaluate_program(ch["program"], ch["output"], target, labels, tz, n=n)
+    hd = evaluate_program(ch["program"], ch["output"], hold, labels, tz, n=n)
+    return t, hd, ~np.isnan(t)
+
+
+def process(cfg, labels, raw, gap_override=None, tz=schema.DEFAULT_TZ):
     """
     Everything after the query: exclusions, validity, values, segments.
 
@@ -174,7 +271,8 @@ def process(cfg, labels, raw, gap_override=None):
         gap_override (int | None): use this ``max_gap`` (seconds) for every
             linear channel (the ``--report`` sweep). Step channels keep their
             own: a contact sensor with a 50-minute heartbeat would otherwise
-            make every value below an hour meaningless.
+            make every value below an hour meaningless. Formula channels
+            keep their leaves' own.
 
     Returns:
         dict: ``grid`` (DataFrame of all columns on the whole grid, NaN where
@@ -183,11 +281,18 @@ def process(cfg, labels, raw, gap_override=None):
     """
     seconds = schema.epoch_seconds(labels)
     excluded, per_channel = exclusion_masks(cfg, labels)
+    windows = _exclusion_windows(cfg, labels)
     d = schema.durations(cfg)
     columns, valid = {}, {}
     all_valid = ~excluded
     for ch in cfg["channels"]:
         key = schema.channel_key(ch)
+        if schema.channel_kind(ch) == "var":
+            target, hold, ok = formula_columns(ch, labels, raw, windows, tz)
+            columns[key], columns[key + HOLD] = target, hold
+            valid[key] = ok
+            all_valid &= ok
+            continue
         values = raw[key].copy()
         values[per_channel[key]] = np.nan
         gap = (gap_override if gap_override is not None and ch["fill"] == "linear"
@@ -457,7 +562,7 @@ def assemble(cfg, labels, raw, tz=schema.DEFAULT_TZ):
     """
     d = schema.durations(cfg)
     freq = d["frequency"]
-    result = process(cfg, labels, raw)
+    result = process(cfg, labels, raw, tz=tz)
     grid = result["grid"]
     parts, seg_list = [], []
     seg_bounds = [(labels[a], labels[b]) for a, b in result["segments"]]
@@ -556,6 +661,21 @@ def write_segments(directory, segments_df):
     return name
 
 
+def unresolved_models(cfg, catalog):
+    """
+    The model outputs a data set reads (channels, and leaves of frozen
+    programs) whose model no longer exists under that id and uid: messages,
+    one per model. A data set with any is *stranded*.
+    """
+    out = []
+    for ref, _ in catalog.dataset_refs(cfg):
+        if ref.get("model") is not None and catalog.model_by_ref(ref) is None:
+            message = f"model {ref['model']} deleted"
+            if message not in out:
+                out.append(message)
+    return out
+
+
 def load_segments(store, ds_id):
     """The segment table of a built data set (raises BuildError if deleted)."""
     path = store.segments_path(ds_id)
@@ -594,10 +714,17 @@ def build(store, ds_id, source, *, progress=None, now=None):
     start, end = parse_time(cfg["start"]), parse_time(cfg["end"])
     if end > now:
         raise BuildError(f"the end ({cfg['end']}) lies in the future")
+    from app.signals.catalog import Catalog
+    missing = unresolved_models(cfg, Catalog(store))
+    if missing:
+        raise BuildError("stranded: " + "; ".join(missing) + ". Its predictions are gone, so "
+                         "the channel would be empty: edit it as a new version that removes "
+                         "or replaces the channel")
 
     progress = progress or (lambda f, m: None)
     progress(0.0, "querying")
-    labels, raw = query_channels(source, cfg, start, end, progress)
+    generations = {}
+    labels, raw = query_channels(source, cfg, start, end, progress, generations=generations)
     progress(0.6, "building segments")
     diagnosis_path = os.path.join(store.dataset_dir(ds_id), "diagnosis.json")
     try:
@@ -613,6 +740,10 @@ def build(store, ds_id, source, *, progress=None, now=None):
     name = write_segments(store.dataset_dir(ds_id), segments_df)
     info = dict({"dataset": ds_id, "built_at": format_time(now, store.tz),
                  "segments_file": name}, **info)
+    if generations:
+        # Per model output read (as a channel or a leaf): the generations of
+        # its producer present in the data ("producer retrained" compares).
+        info["generations"] = generations
     info["config"] = cfg
     if previous:
         differs = fingerprint_differences(previous.get("fingerprint"), info["fingerprint"])
@@ -651,7 +782,7 @@ def report(cfg, source, gaps=DEFAULT_REPORT_GAPS, out=sys.stdout, tz=schema.DEFA
         key = schema.channel_key(ch)
         valid = base["valid"][key]
         gap = _longest_gap(valid, labels, d["frequency"])
-        p(f"  {key:<{width}} {ch['fill']:<6} max_gap {ch['max_gap']:>7}  "
+        p(f"  {key:<{width}} {ch.get('fill', 'formula'):<6} max_gap {ch.get('max_gap', '-'):>7}  "
           f"bins {int((~np.isnan(raw[key])).sum()):>7}  valid {valid.mean():6.1%}  "
           f"longest gap {human_duration(gap['seconds']) if gap else '-':>8}"
           + (f" from {format_time(gap['start'], tz)}" if gap else ""))
@@ -686,8 +817,9 @@ def _load_config(arg, store):
             cfg = json.load(f)
     else:
         cfg = store.dataset(arg)
+    from app.signals.catalog import Catalog
     result = schema.resolve(cfg, None, catalog=store.catalog, tz=store.tz,
-                            global_exclusions=store.exclusions()[0])
+                            global_exclusions=store.exclusions()[0], signals=Catalog(store))
     if result["errors"]:
         raise SystemExit("config errors:\n" + "\n".join(
             f"  {k or '(document)'}: {v}" for k, v in result["errors"].items()))

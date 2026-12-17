@@ -1,5 +1,5 @@
 import logging
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from influxdb_client import InfluxDBClient, Point, WritePrecision
 from influxdb_client.client.write_api import SYNCHRONOUS
 
@@ -164,3 +164,98 @@ def query_binned(client, org, bucket, fields, start, stop, every_seconds, fn="me
             if field in out:
                 out[field].append((record.get_time(), record.get_value()))
     return out
+
+
+def model_output_flux(bucket, model, field, horizon_tag, shift_seconds, start, stop,
+                      every_seconds):
+    """
+    The Flux query behind :func:`query_model_output`.
+
+    - ``range`` covers the predictions whose (shifted) time falls in
+      ``(start, stop]``: the issued view reads ``(start + h, stop + h]`` and
+      shifts it back by ``h`` (all time columns, so the windows stay on the
+      grid).
+    - ``timeShift(-1ns)`` on ``_time`` only: a point stamped ``t`` lands in
+      the window ``[t - every, t)``, labelled ``t``.
+    - ``group()`` merges the generations: the series as it was produced.
+    """
+    shift = int(shift_seconds)
+    a = start + timedelta(seconds=shift)
+    b = stop + timedelta(seconds=shift + 1)    # (start, stop]: the point at stop too
+    query = (
+        f'from(bucket: "{bucket}")\n'
+        f'  |> range(start: {_flux_time(a)}, stop: {_flux_time(b)})\n'
+        f'  |> filter(fn: (r) => r._measurement == "{model}" and r.horizon == "{horizon_tag}" '
+        f'and r._field == "{field}")\n'
+    )
+    if shift:
+        query += f'  |> timeShift(duration: -{shift}s)\n'
+    return (query +
+            f'  |> timeShift(duration: -1ns, columns: ["_time"])\n'
+            f'  |> group()\n'
+            f'  |> sort(columns: ["_time"])\n'
+            f'  |> aggregateWindow(every: {int(every_seconds)}s, fn: last, '
+            f'createEmpty: true, timeSrc: "_stop")')
+
+
+def model_generations_flux(bucket, model, field, horizon_tag, shift_seconds, start, stop):
+    shift = int(shift_seconds)
+    a = start + timedelta(seconds=shift)
+    b = stop + timedelta(seconds=shift + 1)    # (start, stop]: the point at stop too
+    return (
+        f'from(bucket: "{bucket}")\n'
+        f'  |> range(start: {_flux_time(a)}, stop: {_flux_time(b)})\n'
+        f'  |> filter(fn: (r) => r._measurement == "{model}" and r.horizon == "{horizon_tag}" '
+        f'and r._field == "{field}")\n'
+        f'  |> keep(columns: ["generation"])\n'
+        f'  |> group()\n'
+        f'  |> distinct(column: "generation")')
+
+
+def query_model_output(client, org, bucket, model, field, horizon_tag, shift_seconds,
+                       start, stop, every_seconds):
+    """
+    One model output binned on the grid, and the generations present.
+
+    Returns:
+        tuple: ``([(time, value_or_None), ...], {generation, ...})``. A
+        missing bucket (no model has run yet) is no data, not an error.
+    """
+    from influxdb_client.rest import ApiException
+    try:
+        tables = client.query_api().query(
+            model_output_flux(bucket, model, field, horizon_tag, shift_seconds, start, stop,
+                              every_seconds), org=org)
+        gen_tables = client.query_api().query(
+            model_generations_flux(bucket, model, field, horizon_tag, shift_seconds,
+                                   start, stop), org=org)
+    except ApiException as e:
+        if getattr(e, "status", None) == 404:
+            return [], set()
+        raise
+    points = [(r.get_time(), r.get_value()) for t in tables for r in t.records]
+    generations = set()
+    for t in gen_tables:
+        for r in t.records:
+            try:
+                generations.add(int(r.get_value()))
+            except (TypeError, ValueError):
+                pass
+    return points, generations
+
+
+def delete_measurement(client, org, bucket, measurement):
+    """
+    Delete every point of one measurement, over all time (a deleted model's
+    predictions in the shared ``<prefix>_models`` bucket). A missing bucket
+    has nothing to delete.
+    """
+    from influxdb_client.rest import ApiException
+    try:
+        client.delete_api().delete("1970-01-01T00:00:00Z", "2262-04-11T00:00:00Z",
+                                   f'_measurement="{measurement}"', bucket=bucket, org=org)
+    except ApiException as e:
+        if getattr(e, "status", None) == 404:
+            return False
+        raise
+    return True

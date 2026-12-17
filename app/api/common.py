@@ -86,13 +86,17 @@ class Services:
             queued.
         model_runtime (app.models.runtime.ModelRuntime): the thread that runs
             the queue; ``models_runtime`` is available while it runs.
+        signal_source (app.models.source.BinnedSource): where variable values
+            are read from; None for an InfluxSource over ``influx_client``
+            (the tests and the demo export pass a FileSource).
     """
 
     def __init__(self, *, dashboard_config, device_config, influx_client=None,
                  influx_org=None, zigbee_client=None, devices=None, world=None,
                  automation_store=None, floorplan_store=None, catalog=None,
                  status_path=None, root=".", assets_dir="static/widgets",
-                 model_store=None, model_jobs=None, model_runtime=None):
+                 model_store=None, model_jobs=None, model_runtime=None,
+                 signal_source=None):
         from app.devices import Devices
 
         self.dashboard_config = dashboard_config or {}
@@ -112,6 +116,7 @@ class Services:
         self.model_store = model_store
         self.model_jobs = model_jobs
         self.model_runtime = model_runtime
+        self.signal_source = signal_source
 
         self.timezone = self.dashboard_config.get("timezone", "Europe/Berlin")
         self.dash_cfg = self.dashboard_config.get("dashboard") or {}

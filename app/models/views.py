@@ -123,6 +123,42 @@ def channel_label(store, node, field):
     return f"{node_name(store, node)} · {field}"
 
 
+def channel_text(store, ch, catalog=None):
+    """
+    A channel of any kind for reading: ``(label, unit)``. Formula channels
+    and model outputs are named through the signal catalog; a reference that
+    no longer resolves keeps its text.
+    """
+    if not isinstance(ch, dict):
+        return "?", ""
+    kind = schema.channel_kind(ch)
+    if kind == "sensor":
+        return channel_label(store, ch.get("node"), ch.get("field")), \
+            _unit(store, ch.get("node"), ch.get("field"))
+    from app.signals.catalog import Catalog, display_unit, raw_unit
+    catalog = catalog or Catalog(store)
+    info = catalog.resolve(schema.ref_part(ch))
+    prefix = "ƒ " if kind == "var" else "◆ "
+    unit = info.get("unit") or ""
+    return prefix + (info.get("label") or info.get("text") or "?"), \
+        display_unit(raw_unit(unit)) or ("" if raw_unit(unit) in ("bool", "onoff") else unit)
+
+
+def channel_labels(store, cfg, catalog=None):
+    """``{key: label}`` for every channel of a data set config."""
+    from app.signals.catalog import Catalog
+    catalog = catalog or Catalog(store)
+    out = {}
+    for c in (cfg or {}).get("channels") or ():
+        if not isinstance(c, dict):
+            continue
+        try:
+            out[schema.channel_key(c)] = channel_text(store, c, catalog)[0]
+        except KeyError:
+            continue
+    return out
+
+
 def _unit(store, node, field):
     """The unit as the rest of the app shows it ("°C" for "C")."""
     from app.automation.schema import display_unit
@@ -305,10 +341,13 @@ def datasets_doc(store, jobs=None):
         problems[ds_id] = errors
     superseded = _superseded_ids(store, configs)
     models = _models_by_dataset(store)
+    from app.signals.catalog import Catalog
+    catalog = Catalog(store)
 
     groups = {}
     for ds_id, cfg in configs.items():
         state = store.dataset_state(ds_id, jobs)
+        sflags = signal_flags(store, cfg, catalog, store.build_info(ds_id))
         entry = {
             "id": ds_id,
             "version": int(cfg.get("version") or 0),
@@ -317,7 +356,9 @@ def datasets_doc(store, jobs=None):
             "state_label": STATE_LABELS.get(state, state),
             "superseded": ds_id in superseded,
             "edited_after_build": store.edited_after_build(ds_id),
-            "flags": [f["message"] for f in store.exclusion_flags(cfg, globals_)],
+            "flags": [f["message"] for f in store.exclusion_flags(cfg, globals_)]
+            + [f["message"] for f in sflags],
+            "stranded": is_stranded(store, ds_id, sflags),
             "invalid": bool(problems.get(ds_id)),
             "models": len(models.get(ds_id, [])),
             "range": span_text(cfg.get("start"), cfg.get("end"), store.tz),
@@ -375,8 +416,7 @@ def _gap_title(store, cfg, gap):
     if causes is None:
         lines.append("rebuild to see which channels caused it")
     else:
-        labels = {schema.channel_key(c): channel_label(store, c.get("node"), c.get("field"))
-                  for c in cfg.get("channels") or () if isinstance(c, dict) and c.get("node")}
+        labels = channel_labels(store, cfg)
         if gap.get("excluded"):
             lines.append("excluded" + ("" if gap["excluded"] >= 1 else
                                        f" for {gap['excluded'] * 100:.0f} % of it"))
@@ -387,6 +427,23 @@ def _gap_title(store, cfg, gap):
         if len(causes) > 6:
             lines.append(f"and {len(causes) - 6} more channel{'' if len(causes) == 7 else 's'}")
     return "\n".join(lines)
+
+
+def draft_signal_errors(cfg, catalog):
+    """Errors for a draft's channels that name a signal that does not
+    resolve (a deleted model or variable, an unknown output)."""
+    errors = {}
+    for i, ch in enumerate(cfg.get("channels") or ()):
+        if not isinstance(ch, dict) or schema.channel_kind(ch) == "sensor":
+            continue
+        info = catalog.resolve(schema.ref_part(ch))
+        if info["error"] and not (schema.channel_kind(ch) == "var"
+                                  and isinstance(ch.get("program"), dict)):
+            errors[f"channels.{i}"] = info["error"]
+        for alias, leaf in schema.program_leaves(ch).items():
+            if leaf.get("model") is not None and catalog.model_by_ref(leaf) is None:
+                errors[f"channels.{i}.program.inputs.{alias}"] = f"model {leaf['model']} deleted"
+    return errors
 
 
 def coverage_strip(store, cfg, info, diagnosis=None):
@@ -505,23 +562,49 @@ def _pct(x):
     return None if x is None else f"{x * 100:.1f} %"
 
 
-def _channel_rows(store, cfg, info):
+def _program_text(store, ch, catalog):
+    """A formula channel's frozen program for reading: its inputs and steps."""
+    program = ch.get("program") if isinstance(ch.get("program"), dict) else {}
+    leaves = []
+    for alias, leaf in (program.get("inputs") or {}).items():
+        if not isinstance(leaf, dict):
+            continue
+        if leaf.get("model") is None:
+            label = channel_label(store, leaf.get("node"), leaf.get("field"))
+        else:
+            label = catalog.resolve(leaf).get("label") or leaf.get("model")
+        leaves.append(f"{alias} = {label} ({leaf.get('fill')}, max gap {leaf.get('max_gap')})")
+    params = [f"{k} = {v}" for k, v in (program.get("params") or {}).items()]
+    steps = [f"{st.get('name')} = {st.get('expr')}" for st in program.get("steps") or ()
+             if isinstance(st, dict)]
+    return {"inputs": leaves, "params": params, "steps": steps}
+
+
+def _channel_rows(store, cfg, info, catalog=None):
     """The channel table; ``info`` is build.json or diagnosis.json (or None)."""
+    from app.signals.catalog import Catalog
+    catalog = catalog or Catalog(store)
     coverage = (info or {}).get("channels") or {}
     rows = []
     for ch in cfg.get("channels") or ():
         if not isinstance(ch, dict):
             continue
-        key = schema.channel_key(ch) if ch.get("node") and ch.get("field") else "?"
+        try:
+            key = schema.channel_key(ch)
+        except KeyError:
+            key = "?"
+        kind = schema.channel_kind(ch)
+        label, unit = channel_text(store, ch, catalog)
         cov = coverage.get(key) or {}
         gap = cov.get("longest_gap")
-        rows.append({
+        row = {
             "key": key,
-            "label": channel_label(store, ch.get("node"), ch.get("field")),
-            "unit": _unit(store, ch.get("node"), ch.get("field")),
+            "kind": kind,
+            "label": label,
+            "unit": unit,
             "role": ch.get("role"),
-            "fill": ch.get("fill"),
-            "max_gap": ch.get("max_gap"),
+            "fill": ch.get("fill") if kind != "var" else "formula",
+            "max_gap": ch.get("max_gap") if kind != "var" else "its inputs'",
             "scale": "yes" if ch.get("scale") else "no",
             "coverage": _pct(cov.get("coverage")),
             "gaps": None if "gaps" not in cov else f"{cov['gaps']:,}",
@@ -529,7 +612,13 @@ def _channel_rows(store, cfg, info):
             "longest_gap": ("no data in the range" if cov.get("observed_bins") == 0
                             else f"{gap['duration']} from {when(gap['start'], store.tz)}"
                             if gap else None),
-        })
+            "program": _program_text(store, ch, catalog) if kind == "var" else None,
+            "replaces": catalog.label(ch["replaces"]) if isinstance(ch.get("replaces"), dict)
+            and ch["replaces"].get("node") is None
+            else (channel_label(store, ch["replaces"].get("node"), ch["replaces"].get("field"))
+                  if isinstance(ch.get("replaces"), dict) else None),
+        }
+        rows.append(row)
     return rows
 
 
@@ -550,8 +639,7 @@ def _attempt(store, cfg, diag):
     ]
     culprits = []
     channels = diag.get("channels") or {}
-    labels = {schema.channel_key(c): channel_label(store, c.get("node"), c.get("field"))
-              for c in cfg.get("channels") or () if isinstance(c, dict) and c.get("node")}
+    labels = channel_labels(store, cfg)
     for key, c in channels.items():
         if c.get("observed_bins") == 0:
             culprits.append(f"{labels.get(key, key)} has no data at all in the time range: "
@@ -611,6 +699,82 @@ def _build_facts(store, info, has_data):
     return facts, warnings
 
 
+def signal_flags(store, cfg, catalog, info=None):
+    """
+    Flags from the signals a data set reads (designs/variables-design.md,
+    "Variables in data sets", "Producer changes after a data set is built",
+    "Deactivating and deleting"):
+
+    - ``variable_changed`` / ``variable_deleted``: a formula channel's
+      frozen copy differs from the variable's current formula, or the
+      variable is gone (the copy is kept either way);
+    - ``producer_retrained``: a model output read was produced by an older
+      generation than the producer's current one;
+    - ``producer_deleted``: a model output read belongs to a deleted model.
+      A built data set with one is *stranded*.
+
+    Returns:
+        list: ``[{"problem", "message", "channel"}]``.
+    """
+    from app.signals.graph import ExpandError, expand, program_hash
+    from app.signals.refs import text
+    flags = []
+    generations = (info or {}).get("generations") or {}
+    seen_models = set()
+    for ch in cfg.get("channels") or ():
+        if not isinstance(ch, dict):
+            continue
+        try:
+            key = schema.channel_key(ch)
+        except KeyError:
+            continue
+        kind = schema.channel_kind(ch)
+        if kind == "var":
+            if ch.get("var") not in catalog.variables.ids():
+                flags.append({"problem": "variable_deleted", "channel": key,
+                              "message": f"variable {ch.get('var')} deleted: {key} keeps its "
+                                         f"frozen formula"})
+            else:
+                try:
+                    current = program_hash(expand({"var": ch["var"], "output": ch.get("output")},
+                                                  catalog))
+                except ExpandError as e:
+                    current = f"error: {e}"
+                if current != ch.get("source_hash"):
+                    flags.append({"problem": "variable_changed", "channel": key,
+                                  "message": f"variable {ch.get('var')} changed since {key} was "
+                                             f"frozen" + (f" (it cannot be used now: {current[7:]})"
+                                                          if current.startswith("error") else "")})
+        refs_read = ([schema.ref_part(ch)] if kind == "model" else []) + \
+            [leaf for leaf in schema.program_leaves(ch).values() if leaf.get("model") is not None]
+        for ref in refs_read:
+            m = catalog.model_by_ref(ref)
+            if m is None:
+                if ref.get("model") not in seen_models:
+                    seen_models.add(ref.get("model"))
+                    flags.append({"problem": "producer_deleted", "channel": key,
+                                  "message": f"model {ref.get('model')} deleted: {key} has no "
+                                             f"data any more"})
+                continue
+            recorded = generations.get(text(ref))
+            if recorded is not None and m["generation"] and m["generation"] not in recorded:
+                flags.append({"problem": "producer_retrained", "channel": key,
+                              "message": f"model {ref.get('model')} was retrained (generation "
+                                         f"{m['generation']}) since this data was built from "
+                                         f"generation {', '.join(map(str, recorded)) or 'none'}: "
+                                         f"refresh to a new version, then retrain"})
+    return flags
+
+
+def is_stranded(store, ds_id, flags):
+    """A *built* data set whose model-output channel lost its producer."""
+    return store.is_frozen(ds_id) and any(f["problem"] == "producer_deleted" for f in flags)
+
+
+STRANDED = ("stranded: a model it reads was deleted. Edit it as a new version that removes "
+            "or replaces the channel")
+
+
 def _model_rows(store, configs):
     rows = []
     for cfg in configs:
@@ -637,9 +801,17 @@ def dataset_detail(store, ds_id, jobs=None):
     cfg, errors = store.load_dataset(ds_id)
     if cfg is None:
         raise StoreError(errors or {"": f"no data set {ds_id!r}"})
+    from app.signals.catalog import Catalog
+    catalog = Catalog(store)
     info = store.build_info(ds_id)
     state = store.dataset_state(ds_id, jobs)
     frozen = store.is_frozen(ds_id)
+    sflags = signal_flags(store, cfg, catalog, info)
+    stranded = is_stranded(store, ds_id, sflags)
+    if not frozen:
+        # A draft naming a signal that is gone just has an error, as any
+        # unfinished draft does.
+        errors = dict(errors, **draft_signal_errors(cfg, catalog))
     has_data = store.segments_path(ds_id) is not None
     edited = store.edited_after_build(ds_id)
     busy = any(j.get("dataset") == ds_id and j.get("state") in ACTIVE for j in jobs)
@@ -684,10 +856,12 @@ def dataset_detail(store, ds_id, jobs=None):
     actions = {
         "build": _allowed(not frozen and not errors and not busy,
                           running if busy else invalid if errors else "already built"),
+        # (a draft that names a deleted model has an error, see above)
         "edit_draft": _allowed(not frozen and not busy,
                                running if busy else "built data sets are frozen: edit as a new version"),
-        "rebuild": _allowed(frozen and not edited and not busy,
+        "rebuild": _allowed(frozen and not edited and not busy and not stranded,
                             "never built" if not frozen else running if busy
+                            else STRANDED if stranded
                             else "edited after build: revert, or save the edits as a new version"),
         "delete_data": _allowed(has_data and not busy, running if busy else "no data on disk"),
         "delete": _allowed(not models and not busy,
@@ -719,9 +893,10 @@ def dataset_detail(store, ds_id, jobs=None):
         "frozen": frozen,
         "superseded": superseded,
         "edited_after_build": edited,
-        "flags": store.exclusion_flags(cfg),
+        "flags": store.exclusion_flags(cfg) + sflags,
+        "stranded": stranded,
         "facts": _config_facts(store, cfg),
-        "channels": _channel_rows(store, cfg, info or diag),
+        "channels": _channel_rows(store, cfg, info or diag, catalog),
         "exclusions": [dict(ex, span=span_text(ex.get("start"), ex.get("end"), store.tz),
                             applies_to=", ".join(node_name(store, n) for n in ex.get("nodes") or [])
                             or "all channels")
@@ -752,22 +927,28 @@ def unit_group_label(raw_unit):
 
 
 def form_options(store):
-    """What the form's pickers offer."""
-    channels, groups = [], {}
-    for node, fields in store.catalog.items():
-        for field, f in fields.items():
-            unit = _unit(store, node, field)
-            raw = f.get("unit") or ""
-            groups.setdefault(raw, unit_group_label(raw))
-            channels.append({"node": node, "field": field, "group": raw,
-                             "label": channel_label(store, node, field)
-                             + (f" ({unit})" if unit else "")})
-    channels.sort(key=lambda c: c["label"].lower())
+    """
+    What the data set form's pickers offer. The channels are every signal
+    of the three kinds (the same list as ``api/signals``): sensors, then
+    formula variables, then model outputs in both views.
+    """
+    from app.signals.catalog import Catalog
+    from app.signals.views import unit_groups
+    entries = Catalog(store).signals()
+    sensors = sorted((e for e in entries if e["kind"] == "sensor"), key=lambda e: e["label"].lower())
+    others = [e for e in entries if e["kind"] != "sensor"]
+    prefix = {"sensor": "", "var": "ƒ ", "model": "◆ "}
+    channels = []
+    for e in sensors + others:
+        label = prefix[e["kind"]] + e["label"] + (f" ({e['unit_display']})" if e["unit_display"] else "")
+        if e["kind"] == "model" and e.get("state") and e["state"] != "active":
+            label += f" · {e['state']}"
+        channels.append({"ref": e["ref"], "kind": e["kind"], "group": e["group"], "label": label,
+                         "roles": ["input"] if e["kind"] == "model" else list(ROLE_LABELS)})
     return {
         "channels": channels,
         # Every unit once, as filters for the channel picker.
-        "groups": [{"value": k, "label": v}
-                   for k, v in sorted(groups.items(), key=lambda kv: kv[1].lower())],
+        "groups": unit_groups(entries),
         "nodes": node_choices(store),
         "roles": [{"value": k, "label": v} for k, v in ROLE_LABELS.items()],
         "fills": [{"value": k, "label": v} for k, v in FILL_LABELS.items()],
@@ -1014,9 +1195,8 @@ def model_row(store, cfg, ds_cfg, jobs):
 def _target_columns(store, ds_cfg):
     return {
         "horizons": list(ds_cfg.get("horizons") or []),
-        "channels": [{"key": schema.channel_key(c),
-                      "label": channel_label(store, c.get("node"), c.get("field")),
-                      "unit": _unit(store, c.get("node"), c.get("field"))}
+        "channels": [dict(zip(("label", "unit"), channel_text(store, c)),
+                          key=schema.channel_key(c))
                      for c in schema.target_channels(ds_cfg)],
     }
 
@@ -1051,9 +1231,14 @@ def models_doc(store, ds_id, jobs=None):
         rows.append(model_row(store, dict(mcfg, id=model_id), None if errors else cfg, jobs))
     rows.sort(key=lambda r: r["name"].lower())
     state = store.dataset_state(ds_id, jobs)
+    from app.signals.catalog import Catalog
+    stranded = is_stranded(store, ds_id, signal_flags(store, cfg, Catalog(store),
+                                                     store.build_info(ds_id)))
+    for row in rows:
+        row["stranded"] = stranded
     doc = {
         "dataset": {"id": ds_id, "name": cfg.get("name") or ds_id,
-                    "lineage": cfg.get("lineage") or ds_id,
+                    "lineage": cfg.get("lineage") or ds_id, "stranded": stranded,
                     "state": state, "state_label": STATE_LABELS.get(state, state)},
         "columns": _target_columns(store, cfg) if not errors else {"horizons": [], "channels": []},
         "rows": rows,
@@ -1130,8 +1315,7 @@ def _inputs_view(store, cfg, ds_cfg):
         return None
     offered = schema.offered_features(ds_cfg)
     selection, problems = schema.resolve_inputs(cfg.get("inputs"), ds_cfg)
-    labels = {schema.channel_key(c): channel_label(store, c.get("node"), c.get("field"))
-              for c in ds_cfg.get("channels") or ()}
+    labels = channel_labels(store, ds_cfg)
     raw = cfg.get("inputs") or {}
     return {
         "channels": {"all": raw.get("channels") == "all",
@@ -1238,6 +1422,9 @@ def model_detail(store, model_id, jobs=None):
 
     pairs = _metric_pairs(store, cfg, usable_ds, meta)
     test = (meta or {}).get("test") or {}
+    from app.signals.catalog import Catalog
+    stranded = ds_cfg is not None and is_stranded(
+        store, ds_id, signal_flags(store, ds_cfg, Catalog(store), store.build_info(ds_id)))
     actions = {
         "edit": _allowed(not busy, running),
         "train": {"ok": train_ok, "reason": "" if train_ok else train_reason,
@@ -1263,6 +1450,7 @@ def model_detail(store, model_id, jobs=None):
         "changed": bool(state.get("changed")),
         "reason": state.get("reason"),
         "active": bool(cfg.get("active")),
+        "stranded": stranded,
         "job": _job_text(jobs, model_id),
         "facts": _model_facts(store, cfg, meta),
         "fit": _fit_facts(store, meta),
@@ -1300,8 +1488,7 @@ def model_form_options(store, ds_cfg):
     """What the model form's pickers offer."""
     from app.models.registry import describe_all
     offered = schema.offered_features(ds_cfg)
-    labels = {schema.channel_key(c): channel_label(store, c.get("node"), c.get("field"))
-              for c in ds_cfg.get("channels") or ()}
+    labels = channel_labels(store, ds_cfg)
     copyable = []
     for model_id in store.model_ids():
         try:
@@ -1344,6 +1531,81 @@ def _form_hints(store, mode, model_id, resolved, ds_cfg):
     return hints
 
 
+def model_cycle_error(store, model_id, model_cfg, ds_cfg):
+    """
+    The model graph must be acyclic, and a model never uses its own output
+    (designs/variables-design.md, "Dependencies, cycles and timing"). A new
+    model has no uid yet, so nothing can read it. Returns the error text,
+    or None.
+    """
+    if not model_id:
+        return None
+    from app.signals import graph
+    from app.signals.catalog import Catalog
+    path = graph.model_cycle(model_id, Catalog(store), model_cfg=dict(model_cfg, id=model_id),
+                             ds_cfg=ds_cfg)
+    if not path:
+        return None
+    if len(path) == 3:
+        return (f"a model never uses its own output, not even lagged: {path[1]} is selected. "
+                f"The data set may offer it; deselect it here")
+    return ("these inputs close a cycle: " + graph.cycle_text(path)
+            + ". Deselect the channel that leads back to this model")
+
+
+def model_dependents(store, model_id):
+    """
+    What deleting a model affects (designs/variables-design.md,
+    "Deactivating and deleting"): the confirmation lists it all.
+
+    Returns:
+        dict: ``{"variables", "datasets", "stranded", "drafts", "deactivated",
+        "lines"}``.
+    """
+    from app.signals.catalog import Catalog
+    catalog = Catalog(store)
+    used = catalog.used_by(model=model_id)
+    stranded = [d for d in used["datasets"] if store.is_frozen(d)]
+    drafts = [d for d in used["datasets"] if not store.is_frozen(d)]
+    deactivated = sorted(m for m, info in catalog.models.items()
+                         if info["dataset"] in stranded and info["active"] and m != model_id)
+    lines = [f"Deleted: its config, its artifact and its predictions in the predictions "
+             f"bucket (measurement {model_id})."]
+    if used["variables"]:
+        lines.append("Variables that read it become invalid until redefined: "
+                     + ", ".join(used["variables"]) + ".")
+    if stranded:
+        lines.append("Data sets stranded (built data kept; no rebuild until a new version "
+                     "removes or replaces the channel): " + ", ".join(stranded) + ".")
+    if drafts:
+        lines.append("Drafts that name it get an error: " + ", ".join(drafts) + ".")
+    if deactivated:
+        lines.append("Models deactivated (their data set is stranded): "
+                     + ", ".join(deactivated) + ".")
+    return {"variables": used["variables"], "datasets": used["datasets"], "stranded": stranded,
+            "drafts": drafts, "deactivated": deactivated, "lines": lines}
+
+
+def delete_model(store, model_id, delete_predictions=None):
+    """
+    Delete a model: its predictions (``delete_predictions(model_id)``, if
+    given, first: a later model with the same id must start on an empty
+    measurement), its config and artifact; then deactivate the models on
+    the data sets it strands. Nothing else is deleted. Returns the
+    dependents document.
+    """
+    info = model_dependents(store, model_id)
+    if delete_predictions is not None:
+        delete_predictions(model_id)
+    store.delete_model(model_id)
+    for other in info["deactivated"]:
+        try:
+            store.set_active(other, False)
+        except StoreError:
+            pass
+    return info
+
+
 def model_form(store, body):
     """
     ``POST api/models/models/resolve``: the model form's helper.
@@ -1382,6 +1644,9 @@ def model_form(store, body):
     if not body.get("draft") and not draft.get("name"):
         result["errors"].pop("name", None)      # a new form opens without complaining
     result["hints"].update(_form_hints(store, mode, model_id, result["resolved"], ds_cfg))
+    cycle = model_cycle_error(store, model_id, result["resolved"], ds_cfg)
+    if cycle:
+        result["errors"].setdefault("inputs.channels", cycle)
     result.update({"as": mode, "from": model_id, "dataset": {"id": ds_id,
                    "name": ds_cfg.get("name") or ds_id}})
     if body.get("options"):

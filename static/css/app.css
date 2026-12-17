@@ -332,3 +332,13 @@ table.cell-grid { width: auto; }
 .check.unavailable { color: var(--faint); cursor: not-allowed; }
 .type-note { margin: 0 0 6px 80px; }
 .detail > dl.facts { font-size: 0.85em; }
+
+/* Variables tab (designs/variables-design.md) */
+svg.sparkline { display: block; }
+svg.sparkline path { fill: none; stroke: var(--green); stroke-width: 1.4; }
+.model-form input.formula { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+td.warn, span.warn { color: var(--amber); }
+td.value { font-variant-numeric: tabular-nums; }
+.var-preview table.grid { max-width: 640px; }
+.channel-row .leaf-rows { margin: 2px 0 4px 28px; font-size: 0.9em; }
+.channel-row .leaf-rows .cells { gap: 6px; }
