@@ -21,14 +21,12 @@ const POLL_MS = 30000;
 
 const EXPLAIN = {
   variables: "A variable is a derived signal: a number computed from other signals, used " +
-    "like any sensor channel — in the dashboard, as a model input or target, in other variables.\n\n" +
-    "A formula variable is computed from the current values of its inputs only: nothing is " +
-    "learned and nothing is stored, so it has a value for every moment its inputs have one. " +
-    "Editing it changes its whole history at once; data sets keep the copy they froze.",
-  models: "What every model predicts, as signals other variables, data sets and plots can use: " +
+    "like any device measurement: In the dashboard, as a model input or target, or other variables.\n\n" +
+    "A formula variable is computed from the current values of its inputs here (live), " +
+    "when data sets are built or when models are evaluated. They have no DB buckets of their own",
+  models: "Model output variables are listed here. Other variables, data sets and plots can use them: " +
     "<target channel>+<horizon>, at the time it predicts (a +1h forecast made at 14:00 is " +
-    "the value at 15:00).\n\nThey are listed here read-only; the Models tab owns them. A " +
-    "model that is not running keeps its outputs listed, so nothing that uses them vanishes.",
+    "the value at 15:00).",
 };
 
 let session = null;

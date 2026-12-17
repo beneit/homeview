@@ -46,9 +46,9 @@ const listText = (value) => (Array.isArray(value) ? value.join(", ") : value || 
 const listValue = (text) => text.split(/[,;\s]+/).filter(Boolean);
 
 /**
- * A channel's reference (what identifies it), whatever its kind, with the
- * keys in the order the server writes them, so two references compare as
- * JSON text.
+ * A channel's reference (what identifies it), whatever its kind, with its
+ * keys in one fixed order, so two references compare as JSON text (the
+ * server's JSON comes with its keys sorted).
  */
 function refOf(c) {
   if (c.model) {
@@ -280,10 +280,12 @@ export async function openDatasetForm(slot, { mode, from = null, keep = "start" 
   }
 
   /* ---- channels --------------------------------------------------------- */
+  // The server's JSON has its keys sorted; refOf puts every reference in the
+  // order this page compares in (searchSelect matches values as JSON text).
   const channelOptions = options.channels.map((c) => ({
-    label: c.label, value: c.ref, group: c.group, kind: c.kind,
+    label: c.label, value: refOf(c.ref), group: c.group, kind: c.kind,
   }));
-  const labelOfRef = new Map(options.channels.map((c) => [JSON.stringify(c.ref), c.label]));
+  const labelOfRef = new Map(options.channels.map((c) => [JSON.stringify(refOf(c.ref)), c.label]));
   const refLabel = (ref) => labelOfRef.get(JSON.stringify(refOf(ref))) ||
     (ref.model ? `◆ ${ref.model} · ${ref.output}${ref.view === "issued" ? " (issued)" : ""} (gone)`
       : ref.var ? `ƒ var:${ref.var}.${ref.output}` : `${ref.node}.${ref.field}`);

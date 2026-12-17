@@ -28,7 +28,7 @@ const EXPLAIN = {
     "dashboard. Older, and every output that uses it is invalid. Empty: the signal's " +
     "default (sensors 60 min, a forecast 1.5 × its model's interval). Data sets set their " +
     "own when they freeze the formula.",
-  params: "Named constants you set by hand: the parameters a model would learn, typed in.",
+  params: "Named constants you set by hand.",
   outputs: "Each output is a signal of its own (var:<id>.<name>), usable in plots, data " +
     "sets and other variables. They are computed in order: an output may use the ones above it.\n\n" +
     "Unit: optional; it groups the output with sensors of the same unit, and “bool” marks a " +
@@ -52,7 +52,7 @@ function signalLabel(s) {
   return `${KIND_PREFIX[s.kind] || ""}${s.label}${unit}${state}`;
 }
 
-/** An input row's reference, keys in the server's order (compared as JSON). */
+/** An input row's reference, its keys in one fixed order (compared as JSON text). */
 function refOf(row) {
   if (row.model) {
     const out = { model: row.model, uid: row.uid, output: row.output };
@@ -120,8 +120,10 @@ export async function openVariableForm(slot, { mode, from = null }, { onDone }) 
   const summary = h("span", { class: "meta warn save-summary" });
   const previewBox = h("div", { class: "var-preview" });
 
-  const signalOptions = options.signals.map((s) => ({ label: signalLabel(s), value: s.ref, group: s.group }));
-  const defaults = new Map(options.signals.map((s) => [JSON.stringify(s.ref), s]));
+  // The server's JSON has its keys sorted; refOf puts a reference in the
+  // order this page compares in (searchSelect matches values as JSON text).
+  const signalOptions = options.signals.map((s) => ({ label: signalLabel(s), value: refOf(s.ref), group: s.group }));
+  const defaults = new Map(options.signals.map((s) => [JSON.stringify(refOf(s.ref)), s]));
   const unitList = h("datalist", { id: `units-${Math.random().toString(36).slice(2)}` },
     options.units.map((u) => h("option", { value: u })));
 
@@ -266,7 +268,7 @@ export async function openVariableForm(slot, { mode, from = null }, { onDone }) 
     return h("div", { class: "channel-row" },
       h("div", { class: "cells" },
         input(`${p}.name`, { cls: "short", placeholder: "name" }), "=",
-        input(`${p}.expr`, { cls: "grow-input formula", placeholder: "e.g. living - outside",
+        input(`${p}.expr`, { cls: "grow-input formula", placeholder: "e.g. storage room - outside",
           attrs: { spellcheck: "false" } }),
         input(`${p}.unit`, { cls: "short", placeholder: "unit", attrs: { list: unitList.id } }),
         removeButton("Remove this output", () => { dropRow("outputs", i); renderOutputs(); })),
@@ -335,7 +337,7 @@ export async function openVariableForm(slot, { mode, from = null }, { onDone }) 
     mode === "edit" ? ui.note("Editing changes the variable's whole history at once, everywhere it " +
       "is shown live. Data sets keep the copy they froze and are flagged “variable changed”.") : null,
     top, unitList,
-    labelled("name", input("name", { cls: "wide", placeholder: "e.g. Living room vs outside" })),
+    labelled("name", input("name", { cls: "wide", placeholder: "e.g. Storage room vs outside" })),
     board.slot("name"),
     h("div", { class: "part" }, "Inputs", ui.info(EXPLAIN.inputs)),
     board.slot("inputs"),
