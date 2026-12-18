@@ -1,0 +1,20 @@
+{
+  "id": "shop_floor_gbm",
+  "uid": "a59e94ec3ced",
+  "name": "Shop floor GBM",
+  "dataset": "shop_floor_climate-v1",
+  "model": "hist_gbm",
+  "params": {
+    "max_iter": 200,
+    "learning_rate": 0.1
+  },
+  "target_mode": "delta",
+  "inputs": {
+    "channels": "all",
+    "lags": "all",
+    "calendar": "all"
+  },
+  "options": {},
+  "active": true,
+  "every": "1h"
+}

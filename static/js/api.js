@@ -11,7 +11,7 @@
  *   demo: null            not available in the demo: the control is greyed out
  *
  * The demo's functions live in js/demo/adapters.js (replay of the exported
- * data, simulated switches, edits kept in this browser). They are imported
+ * data, commands no device answers, edits kept in this browser). They are imported
  * only when the page runs as the demo, so the live page never loads them.
  *
  * All URLs are relative, because the page is served at / on the Pi and
@@ -56,12 +56,13 @@ const ROUTES = {
   modeUpdate:        { live: "api/modes/{group}/modes/{mode}", method: "PUT", demo: adapter("modeUpdate") },
   modeDelete:        { live: "api/modes/{group}/modes/{mode}", method: "DELETE", demo: adapter("modeDelete") },
   modeMove:          { live: "api/modes/{group}/modes/{mode}/move", method: "POST", demo: adapter("modeMove") },
-  // Data and Models tabs (designs/model-design.md). Every change needs the server.
-  modelExclusions:       { live: "api/models/exclusions",              demo: adapter("modelExclusions") },
+  // Data and Models tabs (designs/model-design.md). Every change needs the
+  // server; in the demo, Activate / Deactivate is a local switch.
+  modelExclusions:       { live: "api/models/exclusions",              demo: "data/models/exclusions.json" },
   modelExclusionAdd:     { live: "api/models/exclusions",              method: "POST", demo: null },
   modelExclusionUpdate:  { live: "api/models/exclusions/{id}",         method: "PUT", demo: null },
   modelExclusionDelete:  { live: "api/models/exclusions/{id}",         method: "DELETE", demo: null },
-  modelDatasets:         { live: "api/models/datasets",                demo: adapter("modelDatasets") },
+  modelDatasets:         { live: "api/models/datasets",                demo: "data/models/datasets.json" },
   modelDataset:          { live: "api/models/datasets/{id}",           demo: adapter("modelDataset") },
   modelDatasetResolve:   { live: "api/models/datasets/resolve",        method: "POST", demo: null },
   modelDatasetCreate:    { live: "api/models/datasets",                method: "POST", demo: null },
@@ -74,7 +75,7 @@ const ROUTES = {
   modelDatasetDeleteData:{ live: "api/models/datasets/{id}/data",      method: "DELETE", demo: null },
   modelDatasetDelete:    { live: "api/models/datasets/{id}",           method: "DELETE", demo: null },
   modelJobs:             { live: "api/models/jobs",                    demo: adapter("modelJobs") },
-  modelRegistry:         { live: "api/models/registry",                demo: adapter("modelRegistry") },
+  modelRegistry:         { live: "api/models/registry",                demo: "data/models/registry.json" },
   modelModels:           { live: "api/models/models",                  demo: adapter("modelModels") },
   modelModel:            { live: "api/models/models/{id}",             demo: adapter("modelModel") },
   modelResolve:          { live: "api/models/models/resolve",          method: "POST", demo: null },
@@ -87,7 +88,7 @@ const ROUTES = {
   modelRetrain:          { live: "api/models/models/{id}/retrain",     method: "POST", demo: null },
   modelPort:             { live: "api/models/models/{id}/port",        method: "POST", demo: null },
   modelDuplicate:        { live: "api/models/models/{id}/duplicate",   method: "POST", demo: null },
-  modelActive:           { live: "api/models/models/{id}/active",      method: "POST", demo: null },
+  modelActive:           { live: "api/models/models/{id}/active",      method: "POST", demo: adapter("modelActive") },
   modelForecast:         { live: "api/models/forecast",                demo: adapter("modelForecast") },
   modelAll:              { live: "api/models/all",                     demo: adapter("modelAll") },
   modelJobRestart:       { live: "api/models/jobs/{id}/restart",       method: "POST", demo: null },
@@ -101,7 +102,7 @@ const ROUTES = {
   variableUpdate:        { live: "api/variables/{id}",                 method: "PUT", demo: null },
   variableDependents:    { live: "api/variables/{id}/dependents",      demo: null },
   variableDelete:        { live: "api/variables/{id}",                 method: "DELETE", demo: null },
-  signals:               { live: "api/signals",                        demo: adapter("signals") },
+  signals:               { live: "api/signals",                        demo: "data/signals.json" },
   system:            { live: "api/system",                     demo: adapter("system") },
   systemUpdate:      { live: "api/system/update",              method: "POST", demo: null },
   // Asked for by the widgets (through window.homeview below), not by the tabs.

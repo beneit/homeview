@@ -7,7 +7,7 @@
  * units, which boolean means "open", when a value is stale, how a value is
  * written -- is looked up in data/world.json, where the export put what the
  * Python code decided. What is computed here is only what changes with time:
- * the replayed value now, its age, and the simulated switches.
+ * the replayed value now, its age, and what was edited in this browser.
  *
  * Errors are thrown as ApiError with the status the live route would answer,
  * so the pages handle them the same way.
@@ -16,6 +16,7 @@ import { ApiError } from "../api.js";
 import * as replay from "./replay.js";
 import * as simulate from "./simulate.js";
 import * as modeRules from "./modes.js";
+import * as models from "./models.js";
 import * as clock from "../clock.js";
 
 // WorldState's statuses (app/automation/state.py).
@@ -30,13 +31,12 @@ const COMMANDS = ["on", "off", "toggle"];
  *  Shared                                                             *
  * ------------------------------------------------------------------ */
 
-/** What every route needs: settings, decisions, the effects, and "now". */
+/** What every route needs: settings, decisions and "now". */
 async function context() {
   const [s, w, config] = await Promise.all([replay.settings(), replay.world(), replay.doc("data/config.json")]);
   const now = clock.now();
   simulate.forgetAfter(now);
-  const fx = await simulate.effects(s.effects);
-  return { s, w, config, fx, now, tz: w.timezone };
+  return { s, w, config, now, tz: w.timezone };
 }
 
 const round = (value, digits) => {
@@ -46,9 +46,8 @@ const round = (value, digits) => {
 
 /**
  * Read fields of one node at ctx.now, as WorldState.read does:
- * {field: {value, time, status, age}}. Simulated switches replace the
- * replayed state of a plug (its state_on, power and current); effects
- * are added to the values they touch.
+ * {field: {value, time, status, age}}, as recorded: nothing a visitor
+ * clicks changes a device (simulate.js).
  *
  * @param {Object} [limits]  {field: seconds|null} to override the stale limit
  */
@@ -61,46 +60,13 @@ async function readNode(ctx, node, fields, limits = {}) {
   }
   const values = await replay.latest(node, fields, ctx.now);
 
-  if (device.fields.state_on && device.role === "actuator") {
-    const held = await simulate.switchState(node, ctx.now);
-    if (held && held.simulated) {
-      const typical = (ctx.w.actuators.switches[node] || {}).typical || {};
-      const replayed = await replay.replayedSwitch(node, ctx.now);
-      const replayedOn = replayed && replayed.state === "ON";
-      const set = (field, value) => {
-        if (!fields.includes(field) || !device.fields[field]) return;
-        const before = values[field];
-        values[field] = { value, time: Math.max(held.time, before ? before.time : 0) };
-      };
-      const typicalOff = (ctx.w.actuators.switches[node] || {}).typical_off || {};
-      set("state_on", held.state === "ON" ? 1 : 0);
-      for (const field of ["power", "current"]) {
-        const now = values[field] ? values[field].value : 0;
-        // Off, a bulb still draws standby power (typical_off); a plug nothing.
-        set(field, held.state === "ON" ? (replayedOn ? now : typical[field] || 0) : typicalOff[field] || 0);
-      }
-      // A bulb's brightness and colour as set here (light popup, modes), until
-      // the replay next changes it. Only the fields of its colour mode exist.
-      const light = simulate.lightSince(node, replayed ? replayed.time : 0, ctx.now);
-      if (light) {
-        for (const [field, value] of Object.entries(light)) set(field, value);
-        const mode = (values.color_mode || {}).value;
-        if (mode === "white") { delete values.hue; delete values.saturation; }
-        if (mode === "color") delete values.color_temp;
-      }
-    }
-  }
-
   for (const field of fields) {
     const hit = values[field];
     if (!hit) {
       out[field] = { value: null, time: null, status: UNKNOWN, age: null };
       continue;
     }
-    let value = hit.value;
-    if (typeof value === "number" && ctx.fx.touches(node, field)) {
-      value = round(value + ctx.fx.offset(node, field, ctx.now, value), 2);
-    }
+    const value = hit.value;
     const age = Math.max(0, (ctx.now - hit.time) / 1000);
     const spec = device.fields[field] || {};
     const limit = field in limits ? limits[field] : spec.max_age;
@@ -332,12 +298,14 @@ function checkGeneric(w, node, generic) {
   }
 }
 
-/** Send a generic command to a simulated device: a bulb keeps its settings. */
-async function applyGeneric(w, node, generic) {
-  if ((w.devices[node] || {}).bulb) return simulate.setLight(node, generic);
-  const on = generic.state_on;
-  return simulate.command(node, on === "toggle" ? "toggle" : Number(on) ? "on" : "off");
-}
+/**
+ * A command is accepted, but no device answers: live, api/actuators/set
+ * waits up to ACK_WAIT_SECONDS (1 s) for the echo and then answers with the
+ * state as it is. The demo does the same, so the control shows "pending"
+ * for that second and then the recorded state again.
+ */
+const ACK_WAIT_MS = 1000;
+const noEcho = () => new Promise((resolve) => setTimeout(resolve, ACK_WAIT_MS));
 
 /** POST api/actuators/set {target, command} or {target, set: {...}} */
 export async function actuatorSet(params, body) {
@@ -346,12 +314,9 @@ export async function actuatorSet(params, body) {
   if (!w.actuators.nodes.includes(target)) {
     throw new ApiError(`'${target}' is not an actuator`, { status: 403 });
   }
-  if (body.set) {
-    checkGeneric(w, target, body.set);
-    await applyGeneric(w, target, body.set);
-  } else {
-    await simulate.command(target, checkCommand(body));
-  }
+  if (body.set) checkGeneric(w, target, body.set);
+  else checkCommand(body);
+  await noEcho();
   const ctx = await context();
   return { ok: true, sent: 1, actuator: (await actuatorEntry(ctx, target)).entry };
 }
@@ -481,25 +446,17 @@ export async function floorplanSet(params, body) {
         throw new ApiError(`'${t}' is not a light on the floorplan`, { status: 403 });
       }
     }
-    let generic = body.set;
-    if (generic) targets.forEach((t) => checkGeneric(w, t, generic));
-    else {
-      let command = checkCommand(body);
-      if (command === "toggle") {
-        const ctx = await context();
-        const recs = await records(ctx, targets);
-        command = targets.some((t) => recs[t] && recs[t].state_on) ? "off" : "on";
-      }
-      generic = { state_on: command === "on" ? 1 : 0 };
-    }
-    for (const t of targets) await applyGeneric(w, t, generic);
+    if (body.set) targets.forEach((t) => checkGeneric(w, t, body.set));
+    else checkCommand(body);
+    // Accepted; no device answers (see noEcho), the widget's pending ring
+    // gives up and shows the recorded state.
     return { ok: true, sent: targets.length };
   }
   const target = body && body.target;
   if (!w.floorplan.commandable.includes(target)) {
     throw new ApiError(`'${target}' is not a switch on the floorplan`, { status: 403 });
   }
-  await simulate.command(target, checkCommand(body));
+  checkCommand(body);
   return { ok: true, sent: 1, connected: true };
 }
 
@@ -597,8 +554,8 @@ export async function series(params) {
   const defaultRange = plots.default_range || "-24h";
 
   const fields = String(params.fields || "").split(",").map((f) => f.trim()).filter(Boolean);
-  // Variables and model outputs (?signals=): the demo has none until the
-  // export provides them (model design, build step 14); each comes back empty.
+  // Variables and model outputs (?signals=): from the export's series
+  // (js/demo/models.js), next to the sensor fields.
   const wantedSignals = String(params.signals || "").split(",").map((t) => t.trim()).filter(Boolean);
   if (!fields.length && !wantedSignals.length) {
     throw new ApiError("give at least one field, e.g. ?fields=Temperature", { status: 400 });
@@ -678,9 +635,6 @@ export async function series(params) {
       const data = plain.length ? await source(node.node, plain, from, until) : {};
       for (const field of plain) {
         let line = data[field];
-        if (ctx.fx.touches(node.node, field)) {
-          line = { t: line.t, v: line.v.map((v, i) => (v === null ? null : v + ctx.fx.offset(node.node, field, line.t[i], v))) };
-        }
         if (agg) line = aggregate(line, agg);
         if (!line.v.some((v) => v !== null)) continue;
         entry.fields[field] = {
@@ -696,21 +650,26 @@ export async function series(params) {
 
   const local = (ms) => replay.localString(ms, ctx.tz);
   const utc = (ms) => new Date(ms).toISOString().slice(0, 19) + "Z";
-  return {
-    ok: true,
-    window: {
-      start: local(from),
-      stop: local(to),
-      input_start: local(from).slice(0, 16).replace(" ", "T"),
-      input_stop: local(to).slice(0, 16).replace(" ", "T"),
-      start_utc: utc(from),
-      stop_utc: utc(to),
-      span_seconds: span,
-    },
-    fields,
-    series: out,
-    signals: Object.fromEntries(wantedSignals.map((t) => [t, {}])),
+  const win = {
+    start: local(from),
+    stop: local(to),
+    input_start: local(from).slice(0, 16).replace(" ", "T"),
+    input_stop: local(to).slice(0, 16).replace(" ", "T"),
+    start_utc: utc(from),
+    stop_utc: utc(to),
+    span_seconds: span,
   };
+  let signals = {};
+  if (wantedSignals.length) {
+    const drawn = await models.signalLines({
+      texts: wantedSignals, from, to, now: ctx.now, points, tz: ctx.tz, aggregate,
+      ahead: !(params.start && params.stop),
+    });
+    signals = drawn.signals;
+    win.signals_aggregate_seconds = drawn.aggregate_seconds;
+    if (drawn.ahead_stop !== null) win.view_stop = local(drawn.ahead_stop);
+  }
+  return { ok: true, window: win, fields, series: out, signals };
 }
 
 /* ------------------------------------------------------------------ *
@@ -891,8 +850,7 @@ export async function automationRun(params) {
     if (action.payload || !COMMANDS.includes(String(action.command || "").toLowerCase())) continue;
     for (const target of action.targets || (action.target ? [action.target] : [])) {
       if (!ctx.w.actuators.nodes.includes(target)) continue;
-      await simulate.command(target, String(action.command).toLowerCase());
-      sent += 1;
+      sent += 1;                                  // sent; no device answers
     }
   }
   if (!sent) throw new ApiError(`Nothing was sent — check the targets of ${described}.`, { status: 502 });
@@ -1077,8 +1035,9 @@ export async function modeSet(params, body) {
   } catch (e) {
     throw new ApiError(e.message, { status: 404 });
   }
-  for (const [node, generic] of planned.commands) await applyGeneric(ctx.w, node, generic);
-  return { ok: true, sent: planned.commands.length, group: await groupEntry(await context(), group) };
+  // Sent to the group's devices; none answers, so the group stays in the
+  // mode the recorded data shows.
+  return { ok: true, sent: planned.commands.length, group: await groupEntry(ctx, group) };
 }
 
 function refuse(message) {
@@ -1208,21 +1167,14 @@ export async function modeMove(params, body) {
  * ------------------------------------------------------------------ */
 
 /*
- * The demo has no data sets or models yet: the export bakes them with the
- * real pipeline in build step 14 (designs/model-design.md, "Demo"), and
- * these routes then read its documents. Until then the tabs show their
- * empty states, and every action is greyed out (its route has demo: null).
+ * The export built the demo's data sets, trained its models and ran them
+ * over the whole loop (app/demo/models.py); js/demo/models.js picks what
+ * holds now. The exclusions, the data set list and the registry are plain
+ * files (api.js). Every change needs the server and is greyed out (its
+ * route has demo: null), except Activate / Deactivate, a local switch.
  */
-export async function modelExclusions() {
-  return { ok: true, exclusions: [], errors: [], nodes: [], version: "demo" };
-}
-
-export async function modelDatasets() {
-  return { ok: true, lineages: [], unreadable: [], version: "demo" };
-}
-
 export async function modelDataset(params) {
-  throw new ApiError(`no data set ${params.id}`, { status: 404 });
+  return models.dataset(params.id);
 }
 
 export async function modelJobs() {
@@ -1230,44 +1182,40 @@ export async function modelJobs() {
     note: "Jobs run on the live installation." };
 }
 
-export async function modelRegistry() {
-  return { ok: true, types: [] };
-}
-
 export async function modelModels(params) {
-  throw new ApiError(`no data set ${params.dataset}`, { status: 404 });
+  return models.table(params.dataset, clock.now());
 }
 
 export async function modelModel(params) {
-  throw new ApiError(`no model ${params.id}`, { status: 404 });
+  return models.detail(params.id, clock.now());
+}
+
+export async function modelActive(params, body) {
+  return models.setActive(params.id, body);
 }
 
 export async function modelForecast(params) {
-  throw new ApiError(`no data set ${params.dataset}`, { status: 404 });
+  return models.forecast(params, clock.now());
 }
 
 export async function modelAll() {
-  return { ok: true, models: [], active: 0, runtime: { executing: false }, version: "demo" };
+  return models.all(clock.now());
 }
 
 /* ------------------------------------------------------------------ *
  *  Variables tab                                                      *
  * ------------------------------------------------------------------ *
- * Until the export bakes the demo variables (model design, build step
- * 14), the tab shows its empty states, with every change greyed out.
+ * The values were evaluated by the export with the real evaluator; the
+ * form needs resolve and is greyed out, as are delete and duplicate.
  */
 export async function variables() {
-  return { ok: true, variables: [], unreadable: [], version: "demo", source: false };
+  return models.variables(clock.now());
 }
 
 export async function variable(params) {
-  throw new ApiError(`no variable ${params.id}`, { status: 404 });
+  return models.variable(params.id, clock.now());
 }
 
 export async function variableModelOutputs() {
-  return { ok: true, models: [], version: "demo" };
-}
-
-export async function signals() {
-  return { ok: true, signals: [], groups: [] };
+  return models.modelOutputs(clock.now());
 }

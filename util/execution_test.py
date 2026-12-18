@@ -36,7 +36,7 @@ from app.models import views as mviews
 from app.models.dataset import build
 from app.models.execution import (Executor, MemorySink, TickCache, live_vector, model_every,
                                   points_to_rows)
-from app.models.runtime import TICK_GRACE, ModelRuntime
+from app.models.runtime import TICK_GRACE, ModelRuntime, simulate
 from app.models.source import FileSource
 from app.models.store import ModelStore, StoreError, read_json, write_json
 from app.signals import views as sviews
@@ -371,6 +371,22 @@ def test_scheduler():
         shutil.rmtree(root, ignore_errors=True)
 
 
+def test_simulated_clock():
+    section("The simulated clock (the demo's backfill): every due tick, in order, no waiting")
+    ex = _StubExecutor()
+    base = 1_791_700_000 - 1_791_700_000 % 900
+    seen = []
+    n = simulate(ex, base, base + 3600, on_tick=lambda t, report: seen.append(t))
+    check("the ticks in [start, stop): start included, stop not",
+          ex.ticks == [base, base + 900, base + 1800, base + 2700] and n == 4, ex.ticks)
+    check("on_tick after each, with its time", seen == ex.ticks)
+    ex.ticks = []
+    simulate(ex, base + 1, base + 1800)
+    check("a start between ticks begins at the next one", ex.ticks == [base + 900])
+    ex.every = None
+    check("nothing active: no ticks", simulate(ex, base, base + 3600) == 0)
+
+
 # ---------------------------------------------------------------------- #
 #  Routes and documents                                                  #
 # ---------------------------------------------------------------------- #
@@ -627,7 +643,7 @@ def test_dashboard_series():
 
 def main():
     tests = [test_ticks, test_skips, test_cache, test_levels, test_scheduler,
-             test_routes_and_docs, test_influx_sink, test_dashboard_series]
+             test_simulated_clock, test_routes_and_docs, test_influx_sink, test_dashboard_series]
     for test in tests:
         try:
             test()

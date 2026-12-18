@@ -6,3 +6,5 @@ numpy
 pytz
 pyyaml
 flask
+# The demo's data sets and models are built and trained by the export.
+scikit-learn

@@ -1,0 +1,17 @@
+{
+  "id": "shop_floor_persistence",
+  "uid": "0832c90d4a1a",
+  "name": "Shop floor persistence",
+  "dataset": "shop_floor_climate-v1",
+  "model": "persistence",
+  "params": {},
+  "target_mode": "level",
+  "inputs": {
+    "channels": "all",
+    "lags": "all",
+    "calendar": "all"
+  },
+  "options": {},
+  "active": true,
+  "every": "1h"
+}

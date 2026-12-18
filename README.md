@@ -67,8 +67,13 @@ copy of the frontend (no server). Build it and try it locally on any machine - o
 `pip install -r requirements-demo.txt`  
 `python -m app.demo.export demo --out site`  
 `python -m app.demo.serve site` and open http://localhost:8000  
-The data replays in a four-week loop; switches and automation edits are simulated and kept in the
-visitor's browser ("Reset demo" forgets them). See designs/frontend-port-design.md, "The demo".
+The data replays in a four-week loop, exactly as simulated: switching a device is accepted, but no device
+answers, so the control shows its pending state and then the recorded one. Automation, mode and model
+edits are kept in the visitor's browser ("Reset demo" forgets them). See designs/frontend-port-design.md, "The demo".
+The Variables, Data and Models tabs show `demo/config/variables/` and `demo/config/models/`: the export
+builds the data sets and trains the models (scikit-learn) on the four weeks before the loop, then runs the
+models over the loop as if they had been active, so live metrics, forecasts and variable values replay
+with the data (app/demo/models.py; designs/model-design.md, "Demo").
 
 ## webservice.py
 A Flask app that serves the frontend at `http://<pi>:5000/` and the JSON API it talks to at `/api/...`. Some

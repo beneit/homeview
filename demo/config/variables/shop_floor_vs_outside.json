@@ -1,0 +1,23 @@
+{
+  "id": "shop_floor_vs_outside",
+  "name": "Shop floor vs outside",
+  "created": "2026-11-01T18:00:00+01:00",
+  "inputs": {
+    "shop": {
+      "node": "shop_floor",
+      "field": "Temperature"
+    },
+    "outside": {
+      "node": "outside",
+      "field": "Temperature"
+    }
+  },
+  "params": {},
+  "outputs": [
+    {
+      "name": "dt",
+      "expr": "shop - outside",
+      "unit": "C"
+    }
+  ]
+}

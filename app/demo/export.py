@@ -13,7 +13,7 @@ What it does (see designs/frontend-port-design.md, "Export"):
 2. Copy ``static/`` to the output and replace ``js/mode.js`` with the demo
    version. Of ``static/widgets/`` only the pages (``*.html``) are copied;
    the demo's floorplan drawing goes next to them, never the apartment's.
-3. Write ``demo.json`` (loop, banner, effects, build date and commit) and
+3. Write ``demo.json`` (loop, banner, build date and commit) and
    ``data/capabilities.json``.
 4. Write every API document that does not change over time by calling the
    real API -- a Flask app with the demo's configs and no clients behind it --
@@ -29,13 +29,18 @@ What it does (see designs/frontend-port-design.md, "Export"):
 6. Write the baked decisions (``data/world.json``): per field its unit, its
    kind, how its value is written, when it goes stale; which boolean of a
    contact sensor means "open"; which plugs the floorplan may switch.
-7. Check that every demo file api.js names exists, and that nothing written
+7. The Data, Models and Variables tabs (``app/demo/models.py``): build the
+   demo's data sets and train its models with the real pipeline, run the
+   execution loop over the replay loop on a simulated clock, and write the
+   documents, hourly snapshots of the live metrics, the predictions and the
+   formula variables' values, for the browser to pick by loop position.
+8. Check that every demo file api.js names exists, and that nothing written
    contains a token or a key named like one.
 
 The browser then only replays values and looks decisions up
 (``static/js/demo/``). Nothing here imports hardware or service clients:
-pandas, pytz, PyYAML (for generate.py) and Flask are all it needs
-(``requirements-demo.txt``).
+pandas, pytz, PyYAML (for generate.py), Flask and scikit-learn (the demo's
+gradient boosting model) are all it needs (``requirements-demo.txt``).
 
 It never reads ``config/``: the demo is built from ``demo/`` alone.
 """
@@ -204,7 +209,6 @@ class Demo:
         self.settings = _read_json(os.path.join(self.dir, "demo.json"))
         self._check_sections()
         self._read_loop()
-        self._check_effects()
 
         self.sensors = {k: v for k, v in self.devices.items()
                         if v.get("role", "sensor") == "sensor"}
@@ -256,19 +260,6 @@ class Demo:
             raise ExportError(f"demo.json: speed must be a whole number of at least 1, got {speed!r}")
         self.speed = speed
 
-    def _check_effects(self):
-        for index, effect in enumerate(self.settings.get("effects") or []):
-            what = f"demo.json effect {index + 1}"
-            plug = (effect.get("while") or {}).get("node")
-            if plug not in self.devices or self.devices[plug].get("role") != "actuator":
-                raise ExportError(f"{what}: 'while.node' {plug!r} is not an actuator")
-            node, field = effect.get("node"), effect.get("field")
-            if field not in (self.catalog.get(node) or {}):
-                raise ExportError(f"{what}: {node}.{field} is not a device field")
-            for key in ("rate_per_h", "toward"):
-                if not isinstance(effect.get(key), (int, float)):
-                    raise ExportError(f"{what}: {key} must be a number")
-
 
 # ---------------------------------------------------------------------- #
 #  2. Raw data                                                           #
@@ -310,13 +301,16 @@ def _parse_native(text):
         return text
 
 
-def load_node(demo, node, path):
+def load_node(demo, node, path, whole=False):
     """
     One node's records inside the loop, as a wide table: one row per
     message time (seconds from the loop start), one column per recorded
     field. Each message is what the device sent; it goes through the
     device's interface exactly as in the recorder (translation, the
     measurements filter, the derived fields).
+
+    ``whole``: every record in the file, the training stretch before the
+    loop included (negative times), for the models (app/demo/models.py).
     """
     cfg = demo.devices[node]
     device = build_device(node, cfg)
@@ -325,7 +319,8 @@ def load_node(demo, node, path):
 
     df = pd.read_csv(path, dtype={"time": str, "field": str, "value": str})
     df["t"] = (pd.to_datetime(df["time"], utc=True) - demo.loop_start).dt.total_seconds()
-    df = df[(df["t"] >= 0) & (df["t"] < demo.loop_sec)]
+    if not whole:
+        df = df[(df["t"] >= 0) & (df["t"] < demo.loop_sec)]
     df["t"] = df["t"].round().astype(int)
 
     messages = {}                                   # t -> native payload
@@ -438,48 +433,6 @@ def write_coarse(demo, node, wide, out):
     return list(fields)
 
 
-def switch_history(demo, node, wide):
-    """
-    The plug's state *changes* inside the loop, ``[[t, "ON"], ...]``, and its
-    typical power and current while on (what a simulated switch-on shows).
-    "ON"/"OFF" is the browser simulation's own vocabulary (js/demo/), made
-    from ``state_on`` here.
-
-    Changes rather than every report, because a simulated click must hold
-    until the replayed plug actually changes -- not until its next heartbeat
-    repeats the old state.
-    """
-    if "state_on" not in wide:
-        return None
-    states = wide["state_on"].dropna().map(lambda v: "ON" if v == 1 else "OFF")
-    changes = []
-    previous = states.iloc[-1] if len(states) else None    # the loop wraps
-    for t, state in states.items():
-        if state != previous:
-            changes.append([int(t), state])
-            previous = state
-    if not changes and len(states):
-        changes.append([int(states.index[0]), states.iloc[0]])
-
-    typical, typical_off = {}, {}
-    on = wide[wide["state_on"] == 1]
-    off = wide[wide["state_on"] == 0]
-    for field in ("power", "current"):
-        if field in on:
-            values = pd.to_numeric(on[field], errors="coerce").dropna()
-            values = values[values > 0]
-            typical[field] = round(float(values.median()), 2) if len(values) else 0
-        if field in off:
-            # A bulb draws standby power while off; a plug draws nothing.
-            values = pd.to_numeric(off[field], errors="coerce").dropna()
-            if len(values) and float(values.median()) > 0:
-                typical_off[field] = round(float(values.median()), 2)
-    history = {"changes": changes, "typical": typical}
-    if typical_off:
-        history["typical_off"] = typical_off
-    return history
-
-
 def automation_events(demo):
     """data/raw/automations.csv inside the loop: [[t, kind, id, detail], ...]."""
     path = os.path.join(raw_dir(demo), "automations.csv")
@@ -500,7 +453,7 @@ def automation_events(demo):
 # ---------------------------------------------------------------------- #
 #  6. Decisions                                                          #
 # ---------------------------------------------------------------------- #
-def bake_world(demo, world, decimals, coarse_fields, switches):
+def bake_world(demo, world, decimals, coarse_fields):
     """
     data/world.json: everything the browser looks up instead of deciding.
 
@@ -592,7 +545,6 @@ def bake_world(demo, world, decimals, coarse_fields, switches):
         "actuators": {
             "nodes": list(demo.actuators),
             "stale_after_sec": api_actuators.STALE_AFTER_SECONDS,
-            "switches": switches,
         },
         "remotes": [{"node": n, "mapped": len(c.get("actions") or {})}
                     for n, c in demo.remotes.items()],
@@ -720,7 +672,6 @@ def write_settings(demo, out):
             "length_sec": demo.loop_sec,
             "days": demo.loop_days,
         },
-        "effects": demo.settings.get("effects") or [],
         "speed": demo.speed,
         "data": {"day_sec": DAY, "coarse_step": COARSE_STEP},
         "build": {
@@ -787,7 +738,7 @@ def export(demo_dir, out):
     if "floorplan" in docs:
         _write_json(os.path.join(out, "data", "floorplan.json"), docs["floorplan"], pretty=True)
 
-    decimals, coarse_fields, switches = {}, {}, {}
+    decimals, coarse_fields = {}, {}
     seen = set()
     for path in raw_files(demo):
         name = os.path.basename(path).split(".")[0]
@@ -809,10 +760,6 @@ def export(demo_dir, out):
         write_tracks(demo, name, wide, out)
         # Every device, as api/series plots every device.
         coarse_fields[name] = write_coarse(demo, name, wide, out)
-        if name in demo.actuators:
-            history = switch_history(demo, name, wide)
-            if history:
-                switches[name] = history
         logger.info(f"  {name}: {len(wide)} messages")
     missing = sorted(set(demo.devices) - seen)
     if missing:
@@ -824,7 +771,16 @@ def export(demo_dir, out):
     _write_json(os.path.join(out, "data", "automation_events.json"),
                 automation_events(demo))
     _write_json(os.path.join(out, "data", "world.json"),
-                bake_world(demo, world, decimals, coarse_fields, switches), pretty=True)
+                bake_world(demo, world, decimals, coarse_fields), pretty=True)
+
+    from app.demo.models import export_models
+    logger.info("models: build, train, backfill")
+    try:
+        counts = export_models(demo, out, load_node, _write_json)
+    except ValueError as e:
+        raise ExportError(f"models: {e}")
+    logger.info(f"models: {counts['datasets']} data sets, {counts['models']} models, "
+                f"{counts['variables']} variables, {counts['ticks']} ticks backfilled")
 
     check(out)
     logger.info(f"wrote {out}: {_size(out) / 1e6:.1f} MB in "

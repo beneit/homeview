@@ -321,6 +321,9 @@ class FileSource:
         return frame
 
     def _node(self, node):
+        """``{field: Series}`` of a node's observations, each sorted by time
+        (so a window is two binary searches, not a scan of every row:
+        the demo backfill reads a few hours of weeks of data at every tick)."""
         if node not in self._cache:
             df = self._loader(node)
             if df is None or len(df) == 0:
@@ -329,7 +332,9 @@ class FileSource:
                 df = df[["time", "field", "value"]].copy()
                 df["time"] = pd.to_datetime(df["time"], utc=True)
                 df["value"] = _to_number(df["value"])
-                self._cache[node] = df.sort_values("time", kind="stable")
+                df = df.sort_values("time", kind="stable")
+                self._cache[node] = {str(field): rows.set_index("time")["value"].dropna()
+                                     for field, rows in df.groupby("field", sort=False)}
         return self._cache[node]
 
     def binned(self, node, fields, start, stop, every, fn):
@@ -338,13 +343,14 @@ class FileSource:
         labels = grid_labels(start, stop, every)
         start, stop = parse_time(start), parse_time(stop)
         frame = pd.DataFrame(index=labels)
-        df = self._node(node)
+        columns = self._node(node)
         for field in fields:
-            if df is None:
+            series = None if columns is None else columns.get(field)
+            if series is None:
                 frame[field] = np.nan
                 continue
-            rows = df[(df["field"] == field) & (df["time"] >= start) & (df["time"] < stop)]
-            series = rows.set_index("time")["value"].dropna()
+            a, b = series.index.searchsorted([start, stop], side="left")
+            series = series.iloc[a:b]
             if series.empty:
                 frame[field] = np.nan
                 continue

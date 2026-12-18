@@ -38,7 +38,7 @@ export function doc(url) {
   return cache.get(url);
 }
 
-/** demo.json: loop, effects, banner, build. */
+/** demo.json: loop, banner, speed, build. */
 export const settings = () => doc("demo.json");
 /** data/world.json: the baked decisions. */
 export const world = () => doc("data/world.json");
@@ -217,37 +217,8 @@ export async function coarseWindow(node, fields, from, to) {
 }
 
 /* ------------------------------------------------------------------ *
- *  Plugs and automations                                              *
+ *  Automations                                                       *
  * ------------------------------------------------------------------ */
-
-/**
- * The replayed plug's state at `ms` and since when (ms), from its state
- * *changes* -- the moment someone or something last switched it.
- * @returns {Promise<{state: string, time: number}|null>}
- */
-export async function replayedSwitch(node, ms) {
-  const [s, w] = await Promise.all([settings(), world()]);
-  const history = w.actuators.switches[node];
-  if (!history || !history.changes.length) return null;
-  const changes = history.changes;
-  const p = position(s, ms);
-  const index = upperBound(changes.map((c) => c[0]), p.offset) - 1;
-  if (index >= 0) return { state: changes[index][1], time: p.cycleStart + changes[index][0] * 1000 };
-  const last = changes[changes.length - 1];          // from the previous cycle
-  return { state: last[1], time: p.cycleStart + (last[0] - s.loop.length_sec) * 1000 };
-}
-
-/** The next replayed change of a plug after `ms` (ms), or Infinity. */
-export async function nextSwitchChange(node, ms) {
-  const [s, w] = await Promise.all([settings(), world()]);
-  const history = w.actuators.switches[node];
-  if (!history || !history.changes.length) return Infinity;
-  const p = position(s, ms);
-  const changes = history.changes;
-  const next = changes.find((c) => c[0] > p.offset);
-  if (next) return p.cycleStart + next[0] * 1000;
-  return p.cycleStart + (changes[0][0] + s.loop.length_sec) * 1000;
-}
 
 /** [[offset, "fired"|"skipped", id, detail], ...] over one loop. */
 export const automationEvents = () => doc("data/automation_events.json");

@@ -1,0 +1,93 @@
+{
+  "id": "shop_floor_climate-v1",
+  "lineage": "shop_floor_climate",
+  "version": 1,
+  "parent": null,
+  "revision": null,
+  "name": "Shop floor climate",
+  "created": "2026-11-01T18:30:00+01:00",
+  "start": "2026-10-05T00:00:00+02:00",
+  "end": "2026-11-02T00:00:00+01:00",
+  "horizons": [
+    "15min",
+    "1h",
+    "6h",
+    "24h"
+  ],
+  "frequency": "5min",
+  "sample_stride": "15min",
+  "channels": [
+    {
+      "node": "shop_floor",
+      "field": "Temperature",
+      "role": "both",
+      "fill": "linear",
+      "max_gap": "22.5min",
+      "scale": true
+    },
+    {
+      "node": "shop_floor",
+      "field": "Humidity",
+      "role": "both",
+      "fill": "linear",
+      "max_gap": "22.5min",
+      "scale": true
+    },
+    {
+      "node": "outside",
+      "field": "Temperature",
+      "role": "input",
+      "fill": "linear",
+      "max_gap": "1h",
+      "scale": true
+    },
+    {
+      "var": "shop_floor_vs_outside",
+      "output": "dt",
+      "role": "input",
+      "scale": true,
+      "program": {
+        "inputs": {
+          "shop": {
+            "node": "shop_floor",
+            "field": "Temperature",
+            "fill": "linear",
+            "max_gap": "1h"
+          },
+          "outside": {
+            "node": "outside",
+            "field": "Temperature",
+            "fill": "linear",
+            "max_gap": "1h"
+          }
+        },
+        "params": {},
+        "steps": [
+          {
+            "name": "dt",
+            "expr": "shop - outside"
+          }
+        ]
+      },
+      "source_hash": "d619b7bb15d1f2ac24b39c18f833c13f92e8a7fc4499436f409ec82a1e7038fa"
+    }
+  ],
+  "inputs": {
+    "lags": [
+      "0",
+      "15min",
+      "1h",
+      "3h"
+    ],
+    "calendar": [
+      "hour_local",
+      "day_of_week"
+    ]
+  },
+  "split": {
+    "test_fraction": 0.2,
+    "test_max_samples": 1000
+  },
+  "live_half_life": "7d",
+  "exclusions": []
+}

@@ -101,7 +101,7 @@ title: The Corner Shop
 timezone: Europe/Berlin
 
 demo:
-  banner: "Demo: a made-up shop with made-up data"
+  banner: "Demo: A made-up shop with simulated data. No changes to the shop are possible in the preview."
   # The replay loop. A local midnight; a Monday reads best. Chosen inside
   # winter time (CET) so no clock change falls inside the loop.
   loop_start: 2026-11-02
@@ -128,7 +128,7 @@ demo:
   # from_devices: collect the `effects` of every plug (below)
   # none:         no effects in demo.json
   # or a list in demo.json's own format
-  effects: from_devices
+  effects: none          # the demo replays the data as simulated; nothing reacts to clicks
 
 # What drives the shop's rhythm.
 schedule:

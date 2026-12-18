@@ -21,6 +21,10 @@ the systemd one, or a future multi-worker server) fails to take it and runs
 without a runtime instead of running every job twice. The lock is an OS file
 lock, released by the OS when the process dies, so a crash never leaves a
 stale lock behind.
+
+**A simulated clock** (:func:`simulate`) runs the same ticks back to back
+over a stretch of the past, with no thread and no waiting: the demo
+export's backfill (build step 14), over files instead of InfluxDB.
 """
 
 import logging
@@ -85,6 +89,34 @@ class FileLock:
     @property
     def held(self):
         return self._file is not None
+
+
+def simulate(executor, start, stop, on_tick=None):
+    """
+    Run every tick in ``[start, stop)`` (epoch seconds) at full speed, in
+    order, as the wall clock would have: the same aligned due times
+    (:meth:`Executor.next_tick`), each tick seeing exactly what was written
+    before it. Nothing is skipped for being late.
+
+    Args:
+        executor (app.models.execution.Executor): over any source and sink
+            (the demo: a FileSource and a MemorySink that feeds it).
+        on_tick (callable): ``on_tick(t, report)`` after each tick, ``t`` in
+            epoch seconds (the demo takes its snapshots there).
+
+    Returns:
+        int: the number of ticks run.
+    """
+    from app.models.schema import from_epoch
+    n = 0
+    t = executor.next_tick(start - 1)
+    while t is not None and t < stop:
+        report = executor.tick(from_epoch(t))
+        n += 1
+        if on_tick is not None:
+            on_tick(t, report)
+        t = executor.next_tick(t)
+    return n
 
 
 class ModelRuntime:

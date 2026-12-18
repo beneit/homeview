@@ -1181,7 +1181,35 @@ def load_outdoor(path, model):
         if worst > 3 * 3600:
             print(f"  warning: outdoor {field} has a gap of {worst / 3600:.1f} h, interpolated")
         out.append(vals)
+    for vals in out:
+        close_loop_seam(vals, grid, model)
     return grid, out[0], out[1]
+
+
+def close_loop_seam(vals, grid, model):
+    """
+    The demo replays the loop over and over, so its last minute is followed
+    by its first. Real outdoor data does not line up there. Over the loop's
+    last day, add an offset that grows linearly from 0 at the day's first
+    minute to (almost) the whole difference at its last, so the last value
+    meets the loop's first:
+
+        v_i += i / N * (v_loop_start - v_(N-1)),   i = 0 .. N-1
+
+    where i counts the minutes of the last day (N of them). Everything before
+    the last day, the training stretch included, stays as recorded. Done in
+    place on the minute grid, before the simulation reads it, so the rooms
+    follow the smoothed values as well.
+    """
+    first = int((model.midnight(model.loop_start_day) - grid[0]) // 60)
+    end = len(grid)
+    day = int((model.t_end - 86400 - grid[0]) // 60)
+    if not (0 <= first < day < end):
+        return
+    n = end - day
+    diff = vals[first] - vals[end - 1]
+    for i in range(n):
+        vals[day + i] += i / n * diff
 
 
 def find_repo(*starts):

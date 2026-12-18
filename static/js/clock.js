@@ -16,7 +16,7 @@
  * apart is the same point of the loop), and the date shown stays within one
  * loop length of the real date. The price: about every L / speed (11 hours
  * for 4 weeks at 60x) the date shown jumps back by L. The simulation forgets
- * switches made "after" the new now when it does (simulate.forgetAfter).
+ * automation toggles made "after" the new now when it does (simulate.forgetAfter).
  */
 
 let rate = 1;

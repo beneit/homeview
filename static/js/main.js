@@ -93,7 +93,7 @@ async function showDemoBanner(info) {
   const version = build.version || build.commit;
   const reset = ui.h("button", {
     class: "btn",
-    title: "Forget the switches and automation edits made in this browser",
+    title: "Forget the automation, mode and model edits made in this browser",
     onclick: async () => { await api.resetDemo(); location.reload(); },
   }, "Reset demo");
   // The demo's clock runs fast (js/clock.js), so it says what time it is.
